@@ -224,7 +224,11 @@ function durationPolicy(usable) {
   const max = r1(Math.min(DURATION.stretch, Math.max(DURATION.target, DURATION.target + (usable - 25) * 0.7)));
   return { usable_s: r1(usable), target_s: DURATION.target, max_s: max, floor_s: DURATION.floor, cap_s: DURATION.cap };
 }
-function beatGrid(track, total) { const step = 60 / (TRACK_BPM[track] || 100); const b = []; for (let t = 0; t <= total + 0.01; t += step) b.push(r2(t)); return b; }
+function beatGrid(track, total, musicOffset = 0) {
+  const custom = typeof MUSIC.beatsFor === 'function' ? MUSIC.beatsFor(track, total, musicOffset) : null;
+  if (custom && custom.length >= 2) return custom;
+  const step = 60 / (TRACK_BPM[track] || 100); const b = []; for (let t = 0; t <= total + 0.01; t += step) b.push(r2(t)); return b;
+}
 function editPrompt({ shots, clips, qc, mood, music, style }) {
   const pol = durationPolicy(usableSeconds(Object.fromEntries(shots.filter(s => clips[s.id]).map(s => [s.id, clips[s.id]])), qc));
   const usable = shots.filter(s => clips[s.id]).map(s => { const q = qc.clips.find(c => c.shot_id === s.id) || {};
@@ -321,8 +325,12 @@ function cleanEdit(j, { shots, clips, qc, music }) {
   const hasDrop = music && music !== 'none' && MUSIC.dropFor(music) != null;
   if (hasDrop && segs.length > 1) segs[segs.length - 1].transition_in = { type: 'cut', duration: 0 };
   const timeline = layout(segs, outDur);
-  // snap transition starts to beats (adjust previous segment's out point)
-  const beats = beatGrid(music, timeline.total);
+  // snap transition starts to beats (adjust previous segment's out point).
+  // Mixkit: uniform BPM grid (musicOffset ignored). Epidemic: real beat timestamps shifted so drop_s lands on the reveal cut.
+  const reveal0 = timeline.starts[timeline.starts.length - 1];
+  const dropForGrid = hasDrop ? MUSIC.dropFor(music) : null;
+  const musicOffset = (dropForGrid != null && reveal0 != null) ? dropForGrid - frameCeil(reveal0) : 0;
+  const beats = beatGrid(music, timeline.total, musicOffset);
   for (let i = 1; i < segs.length; i++) {
     const t = layout(segs, outDur).starts[i], nb = beats.reduce((x, y) => Math.abs(y - t) < Math.abs(x - t) ? y : x, beats[0]), d = nb - t;
     const p = segs[i - 1], c = clips[p.shot_id];
