@@ -21,19 +21,44 @@ test.after(() => { for (const pid of made) fs.rmSync(D('store', 'projects', pid)
 test('flag helper: off by default, on only for ENABLE_AI_TWIN=1', () => {
   assert.equal(RA.enabled({}), false); assert.equal(RA.enabled({ ENABLE_AI_TWIN: '0' }), false); assert.equal(RA.enabled({ ENABLE_AI_TWIN: 'true' }), false); assert.equal(RA.enabled({ ENABLE_AI_TWIN: '1' }), true);
   const src = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
-  assert.match(src, /if \(process\.env\.ENABLE_AI_TWIN === '1'\) require\('\.\/routes_avatar'\)\(/, 'routes_avatar is mounted only behind the flag');
+  assert.match(src, /if \(process\.env\.ENABLE_AI_TWIN === '1'\) require\('\.\/routes_avatar'\)\(/, 'full routes_avatar is mounted only behind the flag');
+  assert.match(src, /else require\('\.\/routes_avatar'\)\.mountDisabled\(app\)/, 'flag-off process still mounts the disabled gate');
+  assert.match(src, /homeGuard\(\)/, 'home page Twin links are stripped when the flag is off');
   assert.match(fs.readFileSync(path.join(ROOT, '.env.example'), 'utf8'), /^ENABLE_AI_TWIN=0$/m);
 });
-test('flag off: /api/twin/* is 404, Twin page/assets 404, Hair Reveal page still served', async () => {
-  const app = express(); app.use(express.json()); app.use(RA.staticGuard({})); app.use(express.static(path.join(ROOT, 'public')));
-  require('../routes_studio')({ app, ...deps }); // same as server.js with the flag off: routes_avatar not mounted
+test('flag off: config is enabled:false, twin renders 403 before any vendor, Twin page 404, Hair Reveal still served', async () => {
+  const app = express(); app.use(express.json()); app.use(RA.staticGuard({})); app.use(RA.homeGuard({})); app.use(express.static(path.join(ROOT, 'public')));
+  require('../routes_studio')({ app, ...deps }); // same as server.js with the flag off
+  RA.mountDisabled(app);
   const { srv, B } = await serve(app);
   try {
-    for (const p of ['/api/twin/config', '/api/twin/avatars', '/api/twin/projects/abcdefabcdef']) assert.equal((await fetch(B + p)).status, 404, p);
-    assert.equal((await fetch(B + '/api/twin/projects', { method: 'POST' })).status, 404);
+    const cfg = await j(B, '/api/twin/config');
+    assert.equal(cfg.status, 200); assert.deepEqual(cfg.body, { enabled: false, twinCreation: false, promoBrollMode: 'off' });
+    for (const p of ['/api/twin/avatars', '/api/twin/projects/abcdefabcdef']) {
+      const r = await j(B, p); assert.equal(r.status, 403, p); assert.equal(r.body.enabled, false); assert.match(r.body.error, /turned off/);
+    }
+    const created = await j(B, '/api/twin/projects', { template: 'promo' });
+    assert.equal(created.status, 403); assert.equal(created.body.enabled, false);
+    const rendered = await j(B, '/api/twin/projects/abcdefabcdef/render', {});
+    assert.equal(rendered.status, 403); assert.equal(rendered.body.enabled, false); assert.match(rendered.body.error, /turned off/);
+    const rerendered = await j(B, '/api/twin/projects/abcdefabcdef/rerender', {});
+    assert.equal(rerendered.status, 403);
     for (const p of ['/twin.html', '/twin.js', '/twin/thumb-owner.svg']) assert.equal((await fetch(B + p)).status, 404, p);
-    const idx = await fetch(B + '/'); assert.equal(idx.status, 200); assert.match(await idx.text(), /Plan a new Reel/);
+    const idx = await fetch(B + '/'); assert.equal(idx.status, 200); const html = await idx.text();
+    assert.match(html, /Plan a new Reel/);
+    assert.doesNotMatch(html, /id="pickTwin"/);
+    assert.doesNotMatch(html, /id="swTwin"/);
     assert.equal((await fetch(B + '/api/studio/config')).status, 200);
+  } finally { srv.close(); }
+});
+test('flag off: mountDisabled never reaches a vendor (no hg/rw wired)', async () => {
+  const app = express(); app.use(express.json());
+  RA.mountDisabled(app);
+  const { srv, B } = await serve(app);
+  try {
+    const r = await j(B, '/api/twin/projects/x/render', {});
+    assert.equal(r.status, 403); assert.deepEqual(r.body, { error: RA.TWIN_OFF_MSG, enabled: false });
+    assert.equal((await j(B, '/api/twin/config')).body.enabled, false);
   } finally { srv.close(); }
 });
 test('flag off UI: choice screen and switcher are hidden until /api/twin/config answers enabled', () => {
@@ -43,6 +68,13 @@ test('flag off UI: choice screen and switcher are hidden until /api/twin/config 
   assert.ok(boot.indexOf('if(!TWIN)return') > 0 && boot.indexOf('if(!TWIN)return') < boot.indexOf("$('pathSw').hidden=false"), 'reveal happens only after the flag check');
   assert.match(h, /const rr=TWIN\?r:r\.filter\(p=>p\.path!='full_gen_ai'\)/, 'Twin rows hidden from My Reels when the flag is off');
   assert.match(h, /\ngo\(0\);\n/, 'Hair Reveal still boots straight into the brief');
+  // Code stays in the repo; the served home page (homeGuard) is what loses the visible entry points.
+  assert.match(h, /id="pickTwin"/); assert.match(h, /id="swTwin"/);
+  const stripped = RA.stripTwinUi(h);
+  assert.doesNotMatch(stripped, /id="pickTwin"/);
+  assert.doesNotMatch(stripped, /id="swTwin"/);
+  assert.match(stripped, /id="pickReveal"/);
+  assert.match(stripped, /id="choice"/);
 });
 
 // ---------- My Reels badges ----------

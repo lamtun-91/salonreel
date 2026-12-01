@@ -1,6 +1,8 @@
 'use strict';
-// "Your AI Twin" API (M1, stubbed): /api/twin/*. Mounted only when ENABLE_AI_TWIN=1; with the flag off nothing here is
-// registered, so /api/twin/* falls through to Express's 404 and the Twin page assets are refused by staticGuard.
+// "Your AI Twin" API (M1, stubbed): /api/twin/*. Full routes mount only when ENABLE_AI_TWIN=1. When the flag is off,
+// mountDisabled still serves GET /api/twin/config with enabled:false and refuses every other /api/twin/* with 403
+// before any vendor call. staticGuard 404s the Twin page/assets; homeGuard strips visible Twin links from the home page.
+// All Twin code stays in the repo — this is a flag gate, not a deletion.
 // M2: with HEYGEN_API_KEY + HEYGEN_LIVE=1 a Sample (stock) avatar renders via HeyGen v3 (twin_render.js); spend additionally needs HEYGEN_ALLOW_SPEND=1 (v3 has no free test mode). Otherwise renders are local ffmpeg stubs. Runway stays a stub until M3.
 const fs = require('fs'), path = require('path');
 const st = require('./storage'), A = require('./avatar'), MASTER = require('./master'), MUSIC = require('./music');
@@ -19,6 +21,23 @@ const CREATION_ROUTES = ['/api/twin/avatars/upload-url', '/api/twin/avatars', '/
 const clientIp = q => String(q.get?.('cf-connecting-ip') || q.get?.('true-client-ip') || String(q.get?.('x-forwarded-for') || '').split(',').map(x => x.trim()).filter(Boolean).pop() || q.socket?.remoteAddress || 'unknown');
 // Express middleware placed before express.static: hides the Twin page and assets when the flag is off.
 const staticGuard = (env = process.env) => (q, s, n) => (!enabled(env) && /^\/twin(\.html|\.js|\/|$)/.test(q.path)) ? s.status(404).type('text').send('Not found') : n();
+const TWIN_OFF_MSG = 'AI Twin is turned off';
+const disabledConfig = () => ({ enabled: false, twinCreation: false, promoBrollMode: 'off' });
+// Visible Twin entry points stay in public/index.html (repo) but are stripped from the served home page when the flag is off.
+const stripTwinUi = html => String(html)
+  .replace(/<button class="pcard" id="pickTwin">[\s\S]*?<\/button>/, '')
+  .replace(/<a href="#" data-path="full_gen_ai" id="swTwin">Your AI Twin<\/a>/, '');
+const homeGuard = (env = process.env, root = path.join(__dirname, 'public')) => (q, s, n) => {
+  if (enabled(env)) return n();
+  if (q.method !== 'GET' && q.method !== 'HEAD') return n();
+  if (q.path !== '/' && q.path !== '/index.html') return n();
+  s.type('html').send(stripTwinUi(fs.readFileSync(path.join(root, 'index.html'), 'utf8')));
+};
+// Flag-off API surface: config reports enabled:false; every other twin route (including render) is 403 with no vendor I/O.
+const mountDisabled = app => {
+  app.get('/api/twin/config', (q, s) => s.json(disabledConfig()));
+  app.use('/api/twin', (q, s) => s.status(403).json({ error: TWIN_OFF_MSG, enabled: false }));
+};
 
 function mount({ app, llm, parseJSON, run, cfg, TRACKS, D, id, wrap, slug = A.SALON_SLUG, trainMs = 8000, env = process.env, ledger = null, hg = HG, rw = RW, renderHeygen = TR.renderHeygen }) {
   // global daily spend ledger (R2 in prod; local disk only outside production - fail closed if prod has no R2)
@@ -308,4 +327,4 @@ function mount({ app, llm, parseJSON, run, cfg, TRACKS, D, id, wrap, slug = A.SA
     const x = await ledger.status(); const ok = x.total_usd + est <= x.cap_usd + 1e-9; s.json({ would_allow: ok, est_usd: est, total_usd: x.total_usd, cap_usd: x.cap_usd, remaining_usd: x.remaining_usd, message: ok ? null : SP.CAP_MSG }); }));
   app.use('/api/twin', (q, s) => s.status(404).json({ error: 'Not found' }));
 }
-module.exports = Object.assign(mount, { enabled, creationEnabled, clientIp, CREATION_OFF_MSG, staticGuard, TWIN_CONSENT, IG_AI_REMINDER, PRODUCT_TYPES });
+module.exports = Object.assign(mount, { enabled, creationEnabled, clientIp, CREATION_OFF_MSG, TWIN_OFF_MSG, disabledConfig, stripTwinUi, staticGuard, homeGuard, mountDisabled, TWIN_CONSENT, IG_AI_REMINDER, PRODUCT_TYPES });
