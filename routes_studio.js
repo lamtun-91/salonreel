@@ -319,7 +319,9 @@ module.exports = ({ app, llm, parseJSON, run, probe, cfg, TRACKS, D, id, wrap })
         return;
       } catch (err) {
         const msg = err?.message || String(err);
-        console.error('shotstack render failed', msg);
+        const body = err && err.body;
+        if (body) console.error('shotstack render failed', msg, 'body=', JSON.stringify(body).slice(0, 1200));
+        else console.error('shotstack render failed', msg);
         p.render = {
           ...(p.render || {}),
           provider: 'shotstack',
@@ -328,7 +330,8 @@ module.exports = ({ app, llm, parseJSON, run, probe, cfg, TRACKS, D, id, wrap })
           at: new Date().toISOString(),
         };
         await save(p).catch(() => {});
-        if (SS.strictMode()) throw err;
+        const strict = SS.strictMode() || p.requireShotstack === true;
+        if (strict) throw err;
         console.error('falling back to ffmpeg renderer');
         p.renderMeta.fallback = 'ffmpeg';
         p.renderMeta.fallbackError = msg.slice(0, 800);
@@ -345,6 +348,7 @@ module.exports = ({ app, llm, parseJSON, run, probe, cfg, TRACKS, D, id, wrap })
     const p = await load(q.params.id);
     if (!p.gaps?.ready && !q.body.force) throw new Error('Fix the gap report first (missing/reshoot shots), or continue anyway');
     if (typeof q.body.captionsOn === 'boolean') p.captionsOn = q.body.captionsOn;
+    if (q.body.require_shotstack === true) p.requireShotstack = true;
     const playable = await MUSIC.resolvePlayable(p.inputs.music, { mood: p.inputs.mood });
     if (playable.fallback) {
       console.error('epidemic unavailable, planning Mixkit fallback', playable.reason);
@@ -398,6 +402,7 @@ module.exports = ({ app, llm, parseJSON, run, probe, cfg, TRACKS, D, id, wrap })
     if (q.body.caption != null) p.copy.caption = String(q.body.caption).slice(0, 2200);
     if (q.body.hashtags) p.copy.hashtags = P.cleanCopy({ script: [], hashtags: q.body.hashtags }, 1).hashtags;
     if (typeof q.body.captionsOn === 'boolean') p.captionsOn = q.body.captionsOn;
+    if (q.body.require_shotstack === true) p.requireShotstack = true;
     await renderProject(p, { music: typeof q.body.music === 'boolean' ? q.body.music : undefined }); await save(p);
   }));
   // 6. export (consent required)

@@ -143,7 +143,6 @@ function buildEditPayload({ edit, clips, clipUrls, musicUrl, profile = {}, crops
     const asset = { type: 'video', src, trim: r2(srcStart / rate0), volume: 0 };
     if (speedVal !== undefined) asset.speed = speedVal;
     const grade = PRE.gradeFilter(mood || edit.mood);
-    if (grade?.shotstack) asset.filter = grade.shotstack;
     const k = crops[sg.shot_id];
     if (k && (k.top || k.bottom || k.left || k.right)) {
       asset.crop = Object.fromEntries(['top', 'bottom', 'left', 'right'].filter(x => k[x]).map(x => [x, r2(k[x])]));
@@ -151,6 +150,7 @@ function buildEditPayload({ edit, clips, clipUrls, musicUrl, profile = {}, crops
     }
 
     const clip = { asset, start: r2(lay.starts[i]), length, fit: 'crop' };
+    if (grade?.shotstack) clip.filter = grade.shotstack; // filter is a clip property, not an asset property (asset.filter -> 400)
     const d = lay.ds[i];
     if (d > 0) {
       clip.opacity = [{ from: 0, to: 1, start: 0, length: d, interpolation: 'linear' }];
@@ -223,6 +223,29 @@ function buildEditPayload({ edit, clips, clipUrls, musicUrl, profile = {}, crops
   };
 }
 
+
+function sanitizeShotstackBody(json) {
+  if (json == null) return json;
+  const s = JSON.stringify(json, (k, v) => {
+    if (typeof v === 'string' && /^https?:\/\//i.test(v)) return v.split('?')[0];
+    if (/key|secret|token|authorization/i.test(String(k))) return '[redacted]';
+    return v;
+  });
+  try { return JSON.parse(s); } catch { return { raw: String(s).slice(0, 1200) }; }
+}
+
+function formatShotstackError(json, text, statusText) {
+  const resp = json && json.response;
+  const parts = [];
+  if (json && json.message && json.message !== 'Bad Request') parts.push(String(json.message));
+  if (resp && typeof resp === 'object') {
+    if (resp.message) parts.push(String(resp.message));
+    for (const e of resp.errors || []) parts.push(e.message || e.code || JSON.stringify(e));
+  } else if (typeof resp === 'string') parts.push(resp);
+  if (!parts.length) parts.push(typeof text === 'string' && text ? text.slice(0, 800) : (statusText || 'Bad Request'));
+  return parts.join(' — ').replace(/https?:\/\/[^\s"]+/g, u => u.split('?')[0]).slice(0, 1200);
+}
+
 function createClient({ env = process.env, fetchImpl } = {}) {
   const key = String(env.SHOTSTACK_API_KEY || '').trim();
   if (!key) throw new Error('SHOTSTACK_API_KEY is required');
@@ -246,10 +269,9 @@ function createClient({ env = process.env, fetchImpl } = {}) {
     let json;
     try { json = text ? JSON.parse(text) : {}; } catch { json = { raw: text }; }
     if (!res.ok) {
-      const msg = json?.message || json?.response || text || res.statusText;
-      const err = new Error(`Shotstack ${method} ${urlPath} failed (${res.status}): ${typeof msg === 'string' ? msg : JSON.stringify(msg)}`);
+      const err = new Error(`Shotstack ${method} ${urlPath} failed (${res.status}): ${formatShotstackError(json, text, res.statusText)}`);
       err.status = res.status;
-      err.body = json;
+      err.body = sanitizeShotstackBody(json);
       throw err;
     }
     return json;
@@ -330,5 +352,5 @@ module.exports = {
   segmentTimelineDuration,
   buildEditPayload,
   createClient,
-  strictMode,
+  strictMode, formatShotstackError, sanitizeShotstackBody,
 };

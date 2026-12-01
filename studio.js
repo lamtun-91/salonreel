@@ -631,10 +631,46 @@ function snapEditToBeats(segs, { outDur, clips, music, drop, pol }) {
   }
   // Quantize only the reveal tail to whole frames (the cut itself stays pinned).
   setScreenDur(segs[n - 1], timeOf(framesOf(screenDurOf(segs[n - 1]))));
+
+  // 4) Final pass: move each pre-reveal fade center onto a beat (prefer a downbeat) by swapping
+  // duration between clip i-1 and clip i. starts[0] stays 0 and the reveal cut stays pinned.
+  {
+    const overlap = (tl, i) => i ? Math.max(0, tl.starts[i - 1] + tl.durs[i - 1] - tl.starts[i]) : 0;
+    for (let i = 1; i <= n - 2; i++) {
+      const tlTmp = layout(segs, outDur);
+      const fade = overlap(tlTmp, i);
+      if (!(fade > 0)) continue;
+      const st = tlTmp.starts[i];
+      const dPrev = screenDurOf(segs[i - 1]), dThis = screenDurOf(segs[i]);
+      const minPrev = mins[i - 1], maxPrev = maxs[i - 1], minThis = mins[i], maxThis = maxs[i];
+      const need = fade / 0.4;
+      const lo = Math.max(minPrev - dPrev, dThis - maxThis, need - dPrev);
+      const hi = Math.min(maxPrev - dPrev, dThis - minThis, dThis - need);
+      if (!(hi >= lo - 1e-6)) continue;
+      const evLo = st + lo + fade / 2, evHi = st + hi + fade / 2;
+      const B = pickBeat(st + fade / 2, evLo, evHi, beats, downs, period);
+      const newStart = timeOf(framesOf(Math.max(st + lo, Math.min(st + hi, B - fade / 2))));
+      const delta = newStart - st;
+      if (Math.abs(delta) < 1e-4) continue;
+      setScreenDur(segs[i - 1], timeOf(framesOf(dPrev + delta)));
+      setScreenDur(segs[i], timeOf(framesOf(dThis - delta)));
+    }
+    // Re-pin the reveal if frame rounding drifted it, by nudging the last pre-reveal body
+    // (does not move earlier fade starts).
+    const pre = layout(segs, outDur);
+    const drift = framesOf(revealCut) - framesOf(pre.starts[n - 1]);
+    if (drift && n > 2) {
+      const j = n - 2;
+      const want = timeOf(framesOf(screenDurOf(segs[j])) + drift);
+      if (want >= mins[j] && want <= maxs[j]) setScreenDur(segs[j], want);
+    }
+  }
+
   const tl = layout(segs, outDur);
   const events = [];
   for (let i = 1; i < n; i++) {
-    const fade = fades[i], st = tl.starts[i];
+    const fade = Math.max(0, +(tl.starts[i - 1] + tl.durs[i - 1] - tl.starts[i]).toFixed(4));
+    const st = tl.starts[i];
     events.push({ i, kind: fade ? 'xfade' : 'cut', start_s: st, center_s: fade ? st + fade / 2 : st, end_s: fade ? st + fade : st, fade_s: fade });
   }
   return { beats, music_start_s: musicStartS, reveal_cut_s: revealCut, events, layout: tl };

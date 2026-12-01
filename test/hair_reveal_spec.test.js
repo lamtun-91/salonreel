@@ -364,3 +364,48 @@ test('Shotstack render path caches Epidemic audio or falls back to Mixkit', () =
   assert.ok(body.includes('falling back to Mixkit'), 'Shotstack must Mixkit-fallback when Epidemic errors');
   assert.ok(body.includes('bed_') && body.includes('pcm_s16le'), 'pre-cut WAV bed for beat-accurate Shotstack timing stays in place');
 });
+
+
+test('Luxe dissolve centers land within 30ms of a Before Chill beat and the reveal stays on the drop', () => {
+  const prev = process.env.MUSIC_SOURCE;
+  process.env.MUSIC_SOURCE = 'epidemic';
+  try {
+    const pin = 'ca634078-c15b-3e2f-b806-6931bc1c394d';
+    const shots = [
+      { id: 's1', name: 'A', type: 'detail', target_s: 3.2 },
+      { id: 's2', name: 'B', type: 'detail', target_s: 3.2 },
+      { id: 's3', name: 'C', type: 'styling', target_s: 3.2 },
+      { id: 's4', name: 'D', type: 'detail', target_s: 3.2 },
+      { id: 's5', name: 'E', type: 'reveal', target_s: 6 }
+    ];
+    const { clips, qc } = clipsFor(shots, 8.04);
+    const segs = shots.map((s, i) => ({
+      shot_id: s.id, in_s: 0.2, out_s: 0.2 + s.target_s, speed: 1,
+      zoom: { type: 'none', at_s: 0, scale: 1 },
+      transition_in: { type: i === 0 ? 'cut' : (s.type === 'reveal' ? 'cut' : 'dissolve'), duration: i === 0 || s.type === 'reveal' ? 0 : 0.5 }
+    }));
+    const e = S.cleanEdit({ segments: segs }, { shots, clips, qc, music: pin, mood: 'Luxe', style: 'Reveal-only' });
+    assert.equal(e.track, pin);
+    assert.equal(e.music_grid_offset_s, e.music_start_s);
+    const beats = MUSIC.beatsFor(e.track, e.total, e.music_start_s);
+    const downs = MUSIC.downbeatsFor(e.track, e.total, e.music_start_s);
+    assert.ok(beats && beats.length > 4, 'catalog beats');
+    const evs = e.transition_events || [];
+    assert.ok(evs.filter(ev => ev.kind === 'xfade').length >= 2, 'Luxe has dissolves');
+    const nearest = (arr, t) => arr.reduce((b, x) => Math.abs(x - t) < Math.abs(b - t) ? x : b, arr[0]);
+    let downHits = 0;
+    for (const ev of evs) {
+      const t = ev.kind === 'xfade' ? ev.center_s : ev.start_s;
+      const off = Math.abs(t - nearest(beats, t));
+      assert.ok(off <= 0.030, `${ev.kind} at ${t} is ${(off * 1000).toFixed(1)}ms from a beat`);
+      if (Math.abs(t - nearest(downs, t)) <= 0.040) downHits++;
+    }
+    const last = evs[evs.length - 1];
+    const drop = MUSIC.dropFor(pin);
+    assert.ok(last && last.kind === 'cut');
+    assert.ok(Math.abs(last.start_s - (drop - e.music_start_s)) <= 0.017, 'reveal stays on the energy drop');
+    assert.ok(downHits / evs.length >= 0.8, `Luxe downbeats ${downHits}/${evs.length}`);
+  } finally {
+    if (prev == null) delete process.env.MUSIC_SOURCE; else process.env.MUSIC_SOURCE = prev;
+  }
+});

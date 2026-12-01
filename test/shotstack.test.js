@@ -214,6 +214,21 @@ describe('buildEditPayload', () => {
   });
 });
 
+  it('puts the Hair Reveal color grade on the clip, never on the video asset', () => {
+    for (const [mood, filter] of [['luxe', 'muted'], ['fun', 'boost'], ['minimal', 'lighten']]) {
+      const { edit: payload } = SS.buildEditPayload({
+        edit: fixtureEdit(), clips: fixtureClips(), clipUrls: fixtureUrls(),
+        musicUrl: null, mood,
+      });
+      const vids = payload.timeline.tracks.flatMap(t => t.clips).filter(c => c.asset && c.asset.type === 'video');
+      assert.ok(vids.length);
+      for (const c of vids) {
+        assert.equal(c.filter, filter, mood);
+        assert.equal(c.asset.filter, undefined, 'asset.filter causes a Shotstack 400');
+      }
+    }
+  });
+
 describe('createClient (mocked HTTP)', () => {
   it('submits once and polls until done without re-POST', async () => {
     const calls = [];
@@ -308,5 +323,38 @@ describe('trim vs speed (Shotstack starts at trim x speed)', () => {
     assert.equal(by.a.trim, 15.7);
     assert.equal(by.b.trim, +(24.1 / 1.5).toFixed(2));
     assert.equal(by.c.trim, +((43.4 + 1.47) / 0.7).toFixed(2));
+  });
+});
+
+
+describe('formatShotstackError', () => {
+  it('surfaces validation errors hidden behind a generic Bad Request message', () => {
+    const body = {
+      success: false,
+      message: 'Bad Request',
+      response: {
+        message: 'Validation failed for timeline: Found 2 validation errors',
+        errors: [
+          { type: 'validation_error', code: 'unknown_property', message: 'Unknown property "filter" at timeline.tracks[0].clips[0].asset', field: 'timeline.tracks[0].clips[0].asset' },
+          { type: 'validation_error', code: 'unknown_property', message: 'Unknown property "filter" at timeline.tracks[1].clips[0].asset', field: 'timeline.tracks[1].clips[0].asset' }
+        ]
+      }
+    };
+    const msg = SS.formatShotstackError(body, '', 'Bad Request');
+    assert.match(msg, /Unknown property "filter"/);
+    assert.match(msg, /Validation failed/);
+    assert.equal(msg.includes('Bad Request'), false);
+    const sanitized = SS.sanitizeShotstackBody({ ...body, url: 'https://cdn.example.com/a.mp4?token=secret' });
+    assert.equal(sanitized.url, 'https://cdn.example.com/a.mp4');
+  });
+});
+
+
+describe('require_shotstack', () => {
+  it('disables the ffmpeg fallback when the edit body asks for a true Shotstack render', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'routes_studio.js'), 'utf8');
+    assert.match(src, /q\.body\.require_shotstack === true/);
+    assert.match(src, /SS\.strictMode\(\) \|\| p\.requireShotstack === true/);
+    assert.match(src, /JSON\.stringify\(body\)/);
   });
 });
