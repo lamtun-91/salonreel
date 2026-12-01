@@ -324,26 +324,43 @@ function cleanEdit(j, { shots, clips, qc, music }) {
   // musicStart() then puts the drop exactly on that cut
   const hasDrop = music && music !== 'none' && MUSIC.dropFor(music) != null;
   if (hasDrop && segs.length > 1) segs[segs.length - 1].transition_in = { type: 'cut', duration: 0 };
-  const timeline = layout(segs, outDur);
-  // snap transition starts to beats (adjust previous segment's out point).
-  // Mixkit: uniform BPM grid (musicOffset ignored). Epidemic: real beat timestamps shifted so drop_s lands on the reveal cut.
-  const reveal0 = timeline.starts[timeline.starts.length - 1];
-  const dropForGrid = hasDrop ? MUSIC.dropFor(music) : null;
-  const musicOffset = (dropForGrid != null && reveal0 != null) ? dropForGrid - frameCeil(reveal0) : 0;
-  const beats = beatGrid(music, timeline.total, musicOffset);
-  for (let i = 1; i < segs.length; i++) {
-    const t = layout(segs, outDur).starts[i], nb = beats.reduce((x, y) => Math.abs(y - t) < Math.abs(x - t) ? y : x, beats[0]), d = nb - t;
-    const p = segs[i - 1], c = clips[p.shot_id];
-    if (Math.abs(d) <= 0.3 && Math.abs(d) > 0.02) { const no = r2(p.out_s + d * (p.ramp_to || p.speed)); if (no <= c.duration && no - p.in_s >= 0.8) p.out_s = no; }
+  const hasCustomBeats = !!(typeof MUSIC.beatsFor === 'function' && MUSIC.beatsFor(music, 60, 0));
+  let beats, musicFields, transition_events;
+  if (hasCustomBeats && hasDrop) {
+    const snapped = snapEditToBeats(segs, { outDur, clips, music, drop: MUSIC.dropFor(music), pol });
+    beats = snapped.beats;
+    musicFields = { music_start_s: snapped.music_start_s, music_start_source: 'drop', music_drop_at_s: snapped.reveal_cut_s, reveal_cut_s: snapped.reveal_cut_s, music_grid_offset_s: snapped.music_start_s };
+    transition_events = snapped.events;
+    const last = segs[segs.length - 1], need = pol.floor_s + 0.05 - layout(segs, outDur).total;
+    if (need > 0) grow(last, need * (last.ramp_to || last.speed)); // reveal tail only — never move the reveal cut or recompute the offset
+  } else {
+    const timeline = layout(segs, outDur);
+    // Mixkit (uniform BPM grid starting at 0; musicOffset ignored by beatGrid). Existing snap: move previous out_s onto the nearest beat.
+    const reveal0 = timeline.starts[timeline.starts.length - 1];
+    const dropForGrid = hasDrop ? MUSIC.dropFor(music) : null;
+    const musicOffset = (dropForGrid != null && reveal0 != null) ? dropForGrid - frameCeil(reveal0) : 0;
+    beats = beatGrid(music, timeline.total, musicOffset);
+    for (let i = 1; i < segs.length; i++) {
+      const t = layout(segs, outDur).starts[i], nb = beats.reduce((x, y) => Math.abs(y - t) < Math.abs(x - t) ? y : x, beats[0]), d = nb - t;
+      const p = segs[i - 1], c = clips[p.shot_id];
+      if (Math.abs(d) <= 0.3 && Math.abs(d) > 0.02) { const no = r2(p.out_s + d * (p.ramp_to || p.speed)); if (no <= c.duration && no - p.in_s >= 0.8) p.out_s = no; }
+    }
+    { const last = segs[segs.length - 1], need = pol.floor_s + 0.05 - layout(segs, outDur).total;
+      if (need > 0) grow(last, need * (last.ramp_to || last.speed));
+      for (const s of [...segs].reverse()) { const n2 = pol.floor_s + 0.05 - layout(segs, outDur).total; if (n2 <= 0) break; if ((s.ramp_to || s.speed) >= 1) grow(s, n2 * (s.ramp_to || s.speed)); } }
+    const tlTmp = layout(segs, outDur);
+    musicFields = musicStart(j.music_start_s, music, r2(tlTmp.starts[tlTmp.starts.length - 1]), tlTmp.total);
   }
-  { const last = segs[segs.length - 1], need = pol.floor_s + 0.05 - layout(segs, outDur).total; // beat snapping may trim a little; top up the reveal tail only
-    if (need > 0) grow(last, need * (last.ramp_to || last.speed));
-    // still short: let any normal-speed clip give more real footage (never slow-mo)
-    for (const s of [...segs].reverse()) { const n2 = pol.floor_s + 0.05 - layout(segs, outDur).total; if (n2 <= 0) break; if ((s.ramp_to || s.speed) >= 1) grow(s, n2 * (s.ramp_to || s.speed)); } }
   if (layout(segs, outDur).total > pol.cap_s) throw new Error('Edit plan over 30s');
   const tl = layout(segs, outDur); const added = segs.filter(x => x.filled).map(x => x.shot_id); segs.forEach(x => { delete x.max_out; delete x.min_in; delete x.filled; });
-  return { segments: segs, timeline: tl.starts.map((st, i) => ({ shot_id: segs[i].shot_id, start_s: r2(st), end_s: r2(st + tl.durs[i]) })), total: r2(tl.total),
-    beat_markers: beats.filter(b => b <= tl.total), ...musicStart(j.music_start_s, music, r2(tl.starts[tl.starts.length - 1]), tl.total), track: music,
+  const beatMarkers = (beats || beatGrid(music, tl.total, musicFields.music_start_s || 0)).filter(b => b <= tl.total + 1e-6);
+  transition_events = tl.starts.map((st, i) => {
+    const fade = i && segs[i].transition_in.type !== 'cut' ? segs[i].transition_in.duration : 0;
+    return { i, kind: fade ? 'xfade' : 'cut', start_s: st, center_s: fade ? st + fade / 2 : st, end_s: fade ? st + fade : st, fade_s: fade };
+  }).slice(1);
+  const qTime = hasCustomBeats && hasDrop ? (x => timeOf(framesOf(x))) : r2;
+  return { segments: segs, timeline: tl.starts.map((st, i) => ({ shot_id: segs[i].shot_id, start_s: qTime(st), end_s: qTime(st + tl.durs[i]) })), total: qTime(tl.total),
+    beat_markers: beatMarkers, ...musicFields, transition_events, track: music,
     duration_policy: pol, reveal_speed_clamped: revealClamped, included_unused: included,
     added_for_length: added, qc_enforced: { dropped, trimmed: segs.filter(x => avoidRanges(qcBy[x.shot_id]).length).map(x => x.shot_id), cropped: segs.filter(x => qcBy[x.shot_id]?.crop).map(x => x.shot_id) } };
 }
@@ -352,6 +369,154 @@ function cleanEdit(j, { shots, clips, qc, music }) {
 // beat grid still holds. Falls back to the planner's value (beat-snapped) when the drop can't land inside the reel.
 const FPS = 30;
 const frameCeil = t => Math.ceil(t * FPS - 1e-6) / FPS;
+const framesOf = t => Math.round(+t * FPS + 1e-6);
+const timeOf = f => f / FPS;
+const frameRound = t => timeOf(framesOf(t));
+function screenDurOf(s) { const len = s.out_s - s.in_s; return s.ramp_to ? len / 2 / s.speed + len / 2 / s.ramp_to : len / s.speed; }
+function setScreenDur(s, want) {
+  const inv = s.ramp_to ? (0.5 / s.speed + 0.5 / s.ramp_to) : (1 / s.speed);
+  let src = want / inv;
+  const maxOut = s.max_out != null ? s.max_out : Infinity, minIn = s.min_in != null ? s.min_in : 0;
+  let inS = s.in_s, out = inS + src;
+  if (out > maxOut + 1e-9) { const overflow = out - maxOut; inS = Math.max(minIn, inS - overflow); out = inS + src; if (out > maxOut) { src = Math.max(0, maxOut - inS); out = inS + src; } }
+  if (inS < minIn) { inS = minIn; out = inS + src; if (out > maxOut) { src = Math.max(0, maxOut - inS); out = maxOut; } }
+  s.in_s = inS; s.out_s = out; return screenDurOf(s);
+}
+function pickBeat(target, lo, hi, beats, downs, period = 0.5) {
+  const inRange = arr => (arr || []).filter(t => t >= lo - 1e-6 && t <= hi + 1e-6);
+  const nearest = (arr, t) => arr.reduce((a, b) => Math.abs(b - t) < Math.abs(a - t) ? b : a, arr[0]);
+  const d = inRange(downs);
+  // Prefer a downbeat only when it is close to the target; a far downbeat would be clamped off-grid.
+  const closeDowns = d.filter(t => Math.abs(t - target) <= Math.max(0.6, period * 1.5));
+  if (closeDowns.length) return nearest(closeDowns, target);
+  const b = inRange(beats); if (b.length) return nearest(b, target);
+  if (d.length) return nearest(d, target);
+  return Math.max(lo, Math.min(hi, target));
+}
+// One-pass Epidemic timing: pin reveal cut + music_start_s first, build the grid from that final offset, then back-solve other cuts.
+// Crossfades are centered on a beat (start = beat - d/2). Reveal stays a hard cut on drop_s. Never recompute the offset after snapping.
+function snapEditToBeats(segs, { outDur, clips, music, drop, pol }) {
+  const n = segs.length;
+  for (let i = 0; i < n; i++) {
+    const tr = segs[i].transition_in || { type: 'cut', duration: 0 };
+    if (!i || normTransition(tr.type) === 'cut') { segs[i].transition_in = { type: 'cut', duration: 0 }; continue; }
+    const f = Math.max(6, framesOf(+tr.duration || 0.4));
+    segs[i].transition_in = { type: tr.type, duration: timeOf(f) };
+  }
+  const fades = segs.map((s, i) => (!i || s.transition_in.type === 'cut') ? 0 : s.transition_in.duration);
+  const fadeSum = fades.slice(1, n - 1).reduce((a, b) => a + b, 0); // fades that sit before the reveal cut
+  const maxScreen = (s) => {
+    const maxSrc = Math.max(0, (s.max_out != null ? s.max_out : (clips[s.shot_id]?.duration ?? s.out_s)) - (s.min_in != null ? s.min_in : 0));
+    const inv = s.ramp_to ? (0.5 / s.speed + 0.5 / s.ramp_to) : (1 / s.speed);
+    return maxSrc / inv;
+  };
+  const minScreen = (i) => {
+    const need = Math.max(fades[i] / 0.4, fades[i + 1] ? fades[i + 1] / 0.4 : 0);
+    return timeOf(Math.max(framesOf(0.8), framesOf(need)));
+  };
+
+  // 1) pick a frame-quantized reveal cut so music_start_s = drop_s - reveal_cut is >= 0
+  const lay0 = layout(segs, outDur);
+  const reveal0 = lay0.starts[n - 1];
+  let revealF = framesOf(Math.min(reveal0, drop));
+  while (drop - timeOf(revealF) < -1e-9 && revealF > 0) revealF--;
+  const revealCut = timeOf(revealF);
+  const musicStartS = Math.max(0, Math.round((drop - revealCut) * 1000) / 1000);
+
+  // 2) redistribute pre-reveal screen time so the reveal already sits on revealCut (don't dump the slack on clip 0)
+  const wantPre = revealCut + fadeSum;
+  const mins = segs.slice(0, n - 1).map((_, i) => minScreen(i));
+  const maxs = segs.slice(0, n - 1).map((s, i) => Math.max(mins[i], maxScreen(s)));
+  let durs = segs.map(outDur);
+  const minPre = mins.reduce((a, b) => a + b, 0);
+  const maxPre = maxs.reduce((a, b) => a + b, 0);
+  let pre = durs.slice(0, n - 1).reduce((a, b) => a + b, 0);
+  const targetPre = Math.min(maxPre, Math.max(minPre, wantPre));
+  if (Math.abs(pre - targetPre) > 1e-6) {
+    let leftover = targetPre - pre;
+    const order = leftover < 0
+      ? [...Array(n - 1).keys()].sort((a, b) => durs[b] - durs[a])
+      : [...Array(n - 1).keys()].sort((a, b) => (maxs[b] - durs[b]) - (maxs[a] - durs[a]));
+    for (const i of order) {
+      if (Math.abs(leftover) < 1e-6) break;
+      if (leftover < 0) {
+        const can = durs[i] - mins[i];
+        const take = Math.min(can, -leftover);
+        durs[i] -= take; leftover += take;
+      } else {
+        const can = maxs[i] - durs[i];
+        const give = Math.min(can, leftover);
+        durs[i] += give; leftover -= give;
+      }
+    }
+    for (let i = 0; i < n - 1; i++) { durs[i] = timeOf(Math.max(1, framesOf(durs[i]))); setScreenDur(segs[i], durs[i]); durs[i] = screenDurOf(segs[i]); }
+  }
+
+  const hint = Math.max(lay0.total, revealCut + 8);
+  const beats = MUSIC.beatsFor(music, hint, musicStartS) || [];
+  const downs = (typeof MUSIC.downbeatsFor === 'function' && MUSIC.downbeatsFor(music, hint, musicStartS)) || [];
+  const diffs = beats.slice(1).map((b, i) => b - beats[i]).filter(d => d > 0.05 && d < 2);
+  const period = diffs.length ? diffs.slice().sort((a, b) => a - b)[Math.floor(diffs.length / 2)] : (60 / (MUSIC.bpmFor(music) || 100));
+  const minGap = 2 * period;
+  const evOf = (i, st) => (fades[i] > 0 ? st + fades[i] / 2 : st);
+  const starts = new Array(n);
+  starts[n - 1] = revealCut;
+
+  // 3) back-solve cuts/fade-centers onto downbeats (fallback: any beat), keeping reveal pinned
+  for (let i = n - 2; i >= 1; i--) {
+    const fade = fades[i], fadeNext = fades[i + 1];
+    const startEst = starts[i + 1] + fadeNext - durs[i];
+    const target = evOf(i, startEst);
+    const nextEv = evOf(i + 1, starts[i + 1]);
+    const startMin = starts[i + 1] + fadeNext - maxs[i];
+    const startMax = starts[i + 1] + fadeNext - mins[i];
+    const evLo = evOf(i, Math.min(startMin, startMax)), evHi = evOf(i, Math.max(startMin, startMax));
+    const hi = Math.min(evHi, nextEv - minGap), lo = evLo;
+    const loC = Math.min(lo, hi), hiC = Math.max(lo, hi);
+    const B = pickBeat(target, loC, hiC, beats, downs, period);
+    let durI = starts[i + 1] + fadeNext - (fade > 0 ? B - fade / 2 : B);
+    const later = durs.slice(i + 1, n - 1).reduce((a, b) => a + b, 0);
+    const min0 = (i === 1) ? timeOf(framesOf(0.8)) : mins[0]; // first fade may shrink 1 frame so clip 0 can sit on a beat
+    const maxLeave0 = revealCut + fadeSum - later - min0;
+    durI = timeOf(Math.max(framesOf(mins[i]), Math.min(framesOf(Math.min(maxs[i], maxLeave0)), framesOf(durI))));
+    durs[i] = durI;
+    starts[i] = starts[i + 1] + fadeNext - durs[i];
+    setScreenDur(segs[i], durs[i]);
+    durs[i] = timeOf(framesOf(screenDurOf(segs[i])));
+    starts[i] = starts[i + 1] + fadeNext - durs[i];
+  }
+  // clip 0 starts at 0. Its duration is starts[1] + fade[1] so the first fade stays on the beat we already picked.
+  // If that would be shorter than fade/0.4, shrink the first fade by 1 frame rather than pushing the cut off the beat.
+  starts[0] = 0;
+  let need0 = timeOf(framesOf((starts[1] != null ? starts[1] + fades[1] : (revealCut + fadeSum - durs.slice(1, n - 1).reduce((a, b) => a + b, 0)))));
+  while (fades[1] > 0 && need0 < fades[1] / 0.4 - 1e-6 && framesOf(fades[1]) > 6) {
+    const nf = timeOf(framesOf(fades[1]) - 1);
+    segs[1].transition_in.duration = nf; fades[1] = nf;
+    need0 = timeOf(framesOf(starts[1] + fades[1]));
+  }
+  durs[0] = Math.max(timeOf(framesOf(0.8)), need0);
+  setScreenDur(segs[0], durs[0]);
+  durs[0] = screenDurOf(segs[0]);
+  const fadeSum2 = fades.slice(1, n - 1).reduce((a, b) => a + b, 0);
+  const pre2 = durs.slice(0, n - 1).reduce((a, b) => a + b, 0) - fadeSum2;
+  const deltaF = framesOf(revealCut) - framesOf(pre2);
+  if (deltaF && n > 2) {
+    // Nudge the last pre-reveal body by leftover frames so the reveal cut stays pinned, without moving start[1].
+    const j = n - 2;
+    const want = timeOf(framesOf(durs[j]) + deltaF);
+    if (want >= mins[j] && want <= maxs[j]) { durs[j] = want; setScreenDur(segs[j], want); }
+    else { durs[0] = timeOf(Math.max(framesOf(0.8), framesOf(durs[0]) + deltaF)); setScreenDur(segs[0], durs[0]); }
+  }
+  // Quantize only the reveal tail to whole frames (the cut itself stays pinned).
+  setScreenDur(segs[n - 1], timeOf(framesOf(screenDurOf(segs[n - 1]))));
+  const tl = layout(segs, outDur);
+  const events = [];
+  for (let i = 1; i < n; i++) {
+    const fade = fades[i], st = tl.starts[i];
+    events.push({ i, kind: fade ? 'xfade' : 'cut', start_s: st, center_s: fade ? st + fade / 2 : st, end_s: fade ? st + fade : st, fade_s: fade });
+  }
+  return { beats, music_start_s: musicStartS, reveal_cut_s: revealCut, events, layout: tl };
+}
 function musicStart(planned, track, revealStart, total = 30) {
   const drop = MUSIC.dropFor(track), dur = MUSIC.TRACKS[MUSIC.resolve(track)]?.duration_s || 60, p = 60 / MUSIC.bpmFor(track);
   if (drop != null && track !== 'none' && revealStart != null) { const cut = frameCeil(revealStart), ms = Math.round((drop - cut) * 1000) / 1000;
@@ -361,7 +526,15 @@ function musicStart(planned, track, revealStart, total = 30) {
 }
 function layout(segs, outDur) {
   const starts = [], durs = segs.map(outDur); let t = 0;
-  segs.forEach((s, i) => { if (i) { const td = s.transition_in.type === 'cut' ? 0 : Math.min(s.transition_in.duration, durs[i] * 0.4, durs[i - 1] * 0.4); s.transition_in.duration = s.transition_in.type === 'cut' ? 0 : r2(td); t -= td; } starts.push(t); t += durs[i]; });
+  segs.forEach((s, i) => {
+    if (i) {
+      const raw = s.transition_in.type === 'cut' ? 0 : Math.min(s.transition_in.duration, durs[i] * 0.4, durs[i - 1] * 0.4);
+      const frameLike = raw > 0 && Math.abs(raw * FPS - Math.round(raw * FPS)) < 1e-4;
+      const td = s.transition_in.type === 'cut' ? 0 : (frameLike ? timeOf(framesOf(raw)) : r2(raw));
+      s.transition_in.duration = td; t -= td;
+    }
+    starts.push(t); t += durs[i];
+  });
   return { starts, durs, total: t };
 }
 function mockEdit(ctx) {
@@ -455,15 +628,26 @@ function validateOverlays(lines, edit) {
 }
 // ffmpeg xfade assembly plan: each transition overlaps the two neighbouring segments by d, so total = sum(durs) - sum(d).
 function xfadePlan(durs, segments) {
-  const ds = durs.map((d, i) => { if (!i) return 0; const tr = segments[i].transition_in || {}; if (normTransition(tr.type) === 'cut') return 0;
-    return r2(Math.min(+tr.duration || 0.4, d * 0.4, durs[i - 1] * 0.4)); });
+  const aligned = durs.every(d => Math.abs(d * FPS - Math.round(d * FPS)) < 1e-4);
+  const ds = durs.map((d, i) => {
+    if (!i) return 0;
+    const tr = segments[i].transition_in || {};
+    if (normTransition(tr.type) === 'cut') return 0;
+    const raw = Math.min(+tr.duration || 0.4, d * 0.4, durs[i - 1] * 0.4);
+    return aligned ? timeOf(framesOf(raw)) : r2(raw);
+  });
   const pieces = [];
   for (let i = 0; i < durs.length; i++) {
     const din = ds[i], dout = ds[i + 1] || 0;
-    if (din > 0) pieces.push({ kind: 'xfade', from: i - 1, to: i, ss: durs[i - 1] - din, dur: din, transition: normTransition(segments[i].transition_in.type) });
-    const body = durs[i] - din - dout; if (body > 0.001) pieces.push({ kind: 'body', seg: i, ss: din, dur: body });
+    if (din > 0) {
+      const ss = durs[i - 1] - din;
+      pieces.push({ kind: 'xfade', from: i - 1, to: i, ss, dur: din, transition: normTransition(segments[i].transition_in.type), ss_f: framesOf(ss), dur_f: framesOf(din) });
+    }
+    const body = durs[i] - din - dout;
+    if (body > 0.001) pieces.push({ kind: 'body', seg: i, ss: din, dur: body, ss_f: framesOf(din), dur_f: framesOf(body) });
   }
-  return { ds, pieces, total: r2(durs.reduce((a, b) => a + b, 0) - ds.reduce((a, b) => a + b, 0)) };
+  const rawTot = durs.reduce((a, b) => a + b, 0) - ds.reduce((a, b) => a + b, 0);
+  return { ds, pieces, total: aligned ? timeOf(framesOf(rawTot)) : r2(rawTot), total_f: framesOf(rawTot), fps: FPS, frame_aligned: aligned };
 }
 
 // ---------- 5. render ----------
@@ -491,4 +675,4 @@ function haircutOverride(body, qc, now = new Date()) {
     reason: String(o.reason || '').slice(0, 300), by: String(o.by || 'salon owner').slice(0, 80), at: now.toISOString(), qc_overall: qc.overall || '' };
 }
 module.exports = { addShot, DURATION, usableSeconds, durationPolicy, musicStart, TRANSITIONS, normTransition, PROCESS_TYPES, cleanFlags, avoidRanges, freeWindow, barsFromRows, analyzeBars, shortSummary, clipWindows, alignOverlays, captionFrameStamps, validateOverlays, xfadePlan, layout, haircutOverride, STYLES, MOODS, TRACK_BPM, shotPrompt, cleanShots, mockShots, splitPrompt, cleanSplit, mockSplit, qcPrompt, cleanQC, mockQC, gapReport,
-  editPrompt, cleanEdit, mockEdit, breakdownFor, playbackOf, fixSpeedClaims, frameCeil, FPS, segFilter, ffEsc, beatGrid };
+  editPrompt, cleanEdit, mockEdit, breakdownFor, playbackOf, fixSpeedClaims, frameCeil, frameRound, framesOf, timeOf, FPS, segFilter, ffEsc, beatGrid, snapEditToBeats };

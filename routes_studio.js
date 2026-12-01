@@ -156,18 +156,32 @@ module.exports = ({ app, llm, parseJSON, run, probe, cfg, TRACKS, D, id, wrap })
     for (const [i, sg] of e.segments.entries()) {
       const c = p.clips[sg.shot_id], src = await local(p, c.key), crop = (p.qc?.clips || []).find(q => q.shot_id === sg.shot_id)?.crop || null;
       const want = P_outDur(sg), sgc = { ...sg, crop };
-      const h = crypto.createHash('md5').update(JSON.stringify([c.key, c.src_start, sgc, 2])).digest('hex').slice(0, 10), out = path.join(dir, `seg_${h}.mp4`);
-      // tpad+trim pins every segment to exactly its planned length so the assembled reel matches the plan
-      if (!fs.existsSync(out)) await run('ffmpeg', ['-y', '-ss', (c.src_start + sg.in_s).toFixed(3), '-t', (sg.out_s - sg.in_s).toFixed(3), '-i', src, '-filter_complex', S.segFilter(sgc).replace(/\[v\]$/, `,tpad=stop_mode=clone:stop_duration=1,trim=0:${want.toFixed(3)},setpts=PTS-STARTPTS[v]`), '-map', '[v]', '-an', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '17', '-threads', '1', out]);
-      segFiles.push({ f: out, d: want });
+      const wantF = Math.abs(want * 30 - Math.round(want * 30)) < 1e-4 ? Math.round(want * 30) : null;
+      const h = crypto.createHash('md5').update(JSON.stringify([c.key, c.src_start, sgc, 3, wantF])).digest('hex').slice(0, 10), out = path.join(dir, `seg_${h}.mp4`);
+      // tpad+trim pins every segment to exactly its planned length so the assembled reel matches the plan.
+      // When the plan is frame-aligned (30 fps), pin with end_frame + -frames:v so later xfade pieces stay on whole frames.
+      if (!fs.existsSync(out)) {
+        const trim = wantF != null ? `trim=end_frame=${wantF},setpts=PTS-STARTPTS` : `tpad=stop_mode=clone:stop_duration=1,trim=0:${want.toFixed(3)},setpts=PTS-STARTPTS`;
+        const vf = S.segFilter(sgc).replace(/\[v\]$/, `,${trim}[v]`);
+        const extra = wantF != null ? ['-frames:v', String(wantF), '-r', '30'] : [];
+        await run('ffmpeg', ['-y', '-ss', (c.src_start + sg.in_s).toFixed(3), '-t', (sg.out_s - sg.in_s).toFixed(3), '-i', src, '-filter_complex', vf, '-map', '[v]', '-an', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '17', '-threads', '1', ...extra, out]);
+      }
+      segFiles.push({ f: out, d: want, d_f: wantF });
     }
     // transitions rendered as short pieces (tail+head), then concat: tiny memory footprint on 512MB instances
     const enc = ['-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '17', '-pix_fmt', 'yuv420p', '-r', '30', '-video_track_timescale', '15360', '-threads', '1'];
     // true crossfades (xfade, never through black) or hard cuts; total = sum(segments) - sum(overlaps) = plan total
     const plan = S.xfadePlan(segFiles.map(x => x.d), e.segments), pieces = [], tmp = [];
     for (const pc of plan.pieces) { const o = path.join(dir, `pc_${tmp.length}.mp4`); tmp.push(o);
-      if (pc.kind === 'xfade') await run('ffmpeg', ['-y', '-threads', '1', '-ss', pc.ss.toFixed(3), '-t', pc.dur.toFixed(3), '-i', segFiles[pc.from].f, '-threads', '1', '-t', pc.dur.toFixed(3), '-i', segFiles[pc.to].f, '-filter_complex', `[0:v]setpts=PTS-STARTPTS,fps=30,tpad=stop_mode=clone:stop_duration=0.2[a];[1:v]setpts=PTS-STARTPTS,fps=30,tpad=stop_mode=clone:stop_duration=0.2[b];[a][b]xfade=transition=${pc.transition}:duration=${pc.dur.toFixed(3)}:offset=0,trim=0:${pc.dur.toFixed(3)}[v]`, '-map', '[v]', '-an', ...enc, o]);
-      else await run('ffmpeg', ['-y', '-threads', '1', '-ss', pc.ss.toFixed(3), '-t', pc.dur.toFixed(3), '-i', segFiles[pc.seg].f, '-an', ...enc, o]);
+      const useF = plan.frame_aligned && pc.ss_f != null && pc.dur_f != null;
+      if (pc.kind === 'xfade') {
+        if (useF) await run('ffmpeg', ['-y', '-i', segFiles[pc.from].f, '-i', segFiles[pc.to].f, '-filter_complex',
+          `[0:v]trim=start_frame=${pc.ss_f}:end_frame=${pc.ss_f + pc.dur_f},setpts=PTS-STARTPTS,fps=30[a];[1:v]trim=start_frame=0:end_frame=${pc.dur_f},setpts=PTS-STARTPTS,fps=30[b];[a][b]xfade=transition=${pc.transition}:duration=${(pc.dur_f / 30).toFixed(10)}:offset=0,trim=end_frame=${pc.dur_f},setpts=PTS-STARTPTS[v]`,
+          '-map', '[v]', '-an', '-frames:v', String(pc.dur_f), ...enc, o]);
+        else await run('ffmpeg', ['-y', '-threads', '1', '-ss', pc.ss.toFixed(3), '-t', pc.dur.toFixed(3), '-i', segFiles[pc.from].f, '-threads', '1', '-t', pc.dur.toFixed(3), '-i', segFiles[pc.to].f, '-filter_complex', `[0:v]setpts=PTS-STARTPTS,fps=30,tpad=stop_mode=clone:stop_duration=0.2[a];[1:v]setpts=PTS-STARTPTS,fps=30,tpad=stop_mode=clone:stop_duration=0.2[b];[a][b]xfade=transition=${pc.transition}:duration=${pc.dur.toFixed(3)}:offset=0,trim=0:${pc.dur.toFixed(3)}[v]`, '-map', '[v]', '-an', ...enc, o]);
+      } else if (useF) {
+        await run('ffmpeg', ['-y', '-i', segFiles[pc.seg].f, '-filter_complex', `[0:v]trim=start_frame=${pc.ss_f}:end_frame=${pc.ss_f + pc.dur_f},setpts=PTS-STARTPTS,fps=30[v]`, '-map', '[v]', '-an', '-frames:v', String(pc.dur_f), ...enc, o]);
+      } else await run('ffmpeg', ['-y', '-threads', '1', '-ss', pc.ss.toFixed(3), '-t', pc.dur.toFixed(3), '-i', segFiles[pc.seg].f, '-an', ...enc, o]);
       pieces.push(o); }
     let t = plan.total;
     const list = path.join(dir, 'concat.txt'); fs.writeFileSync(list, pieces.map(f => `file '${f.replace(/'/g, "'\\''")}'`).join('\n'));

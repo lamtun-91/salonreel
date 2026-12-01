@@ -138,3 +138,79 @@ test('epidemic: enrich uses beats and highlights endpoints (not download)', asyn
   assert.equal(t.has_beats, true);
   assert.ok(f.calls.every(c => !/\/download/.test(c.url)));
 });
+
+test('epidemic: dropFrom falls back to highlight start when no audio is provided; energy picks the biggest 2-bar rise in the window', () => {
+  const beats = { beats: [
+    { time: 4, value: 1 }, { time: 4.7, value: 2 }, { time: 5.4, value: 3 }, { time: 6.1, value: 4 },
+    { time: 6.8, value: 1 }, { time: 7.5, value: 2 }, { time: 8.2, value: 3 }, { time: 8.9, value: 4 },
+    { time: 9.6, value: 1 }, { time: 10.3, value: 2 }, { time: 11.0, value: 3 }, { time: 11.7, value: 4 },
+    { time: 12.4, value: 1 }, { time: 13.1, value: 2 }, { time: 13.8, value: 3 }, { time: 14.5, value: 4 },
+    { time: 15.2, value: 1 }
+  ] };
+  const highlights = { highlights: [{ from: 12400, to: 30400, duration: 18 }] };
+  assert.equal(ES.dropFrom({ highlights, beats, preferDuration: 18 }), 12.4, 'highlight fallback snaps to the 12.4 downbeat');
+  // Synthetic STFT envelopes: jump at 9.6 (1 bar before the tagged highlight).
+  const hop = 512 / 22050, n = Math.ceil(20 / hop);
+  const tt = Float64Array.from({ length: n }, (_, i) => i * hop);
+  const tot = new Float64Array(n), low = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const t = tt[i];
+    const on = t >= 9.6 ? 2 : 0.4;
+    tot[i] = on; low[i] = t >= 9.6 ? 3 : 0.3;
+  }
+  const e = ES.energyDrop({ samples: { tt, tot, low }, beats, highlights, preferDuration: 18 });
+  assert.equal(e.t, 9.6);
+  assert.equal(ES.dropFrom({ highlights, beats, samples: { tt, tot, low }, preferDuration: 18 }), 9.6);
+});
+
+test('epidemic: beats are kept as {t,pos} plus downbeats_s', () => {
+  const beats = { beats: [{ time: 1, value: 1 }, { time: 1.5, value: 2 }, { time: 2, value: 1 }] };
+  const parsed = ES.parseBeats(beats);
+  assert.deepEqual(parsed, [{ t: 1, pos: 1 }, { t: 1.5, pos: 2 }, { t: 2, pos: 1 }]);
+  assert.deepEqual(ES.downbeatsOf(beats), [1, 2]);
+  const t = ES.toTrack({ id: 'es-pos', title: 'X', bpm: 90, length: 60, mainArtists: ['A'] }, { beats, highlights: { highlights: [{ from: 2000, to: 20000, duration: 18 }] } });
+  assert.equal(t.drop_s, 2);
+  assert.deepEqual(t.downbeats_s, [1, 2]);
+  assert.equal(t.beats[0].pos, 1);
+});
+
+test('epidemic: cleanEdit grid offset equals final music_start_s and is not recomputed after snapping', () => {
+  fs.mkdirSync(TMP, { recursive: true });
+  const env = envFor();
+  const prevCat = process.env.EPIDEMIC_CATALOG;
+  process.env.EPIDEMIC_CATALOG = env.EPIDEMIC_CATALOG;
+  try {
+    const beats = { beats: [] };
+    for (let i = 0; i < 80; i++) beats.beats.push({ time: Math.round((2 + i * 0.5) * 1000) / 1000, value: (i % 4) + 1 });
+    const highlights = { highlights: [{ from: 20000, to: 38000, duration: 18 }] };
+    const raw = { id: 'es-sync', title: 'Sync Track', mainArtists: ['Test'], bpm: 120, length: 180, hasVocals: false };
+    const t = ES.toTrack(raw, { env, beats, highlights, drop_s: 20 }); // pin drop so the test does not depend on energy
+    ES.upsert(t, env);
+    const shots = [];
+    const clips = {}, qc = { clips: [] };
+    for (let i = 1; i <= 6; i++) {
+      const id = 's' + i;
+      shots.push({ id, type: i === 6 ? 'reveal' : 'detail', target_s: i === 5 ? 2.5 : 3 });
+      clips[id] = { duration: 8, src_start: 0 };
+      qc.clips.push({ shot_id: id, best: { start_s: 0.25, end_s: 7.5 }, avoid_ranges_s: [] });
+    }
+    const segments = shots.map((s, i) => ({
+      shot_id: s.id, in_s: 0.25, out_s: s.type === 'reveal' ? 6.2 : 0.25 + s.target_s, speed: 1,
+      zoom: { type: 'none', at_s: 0, scale: 1 },
+      transition_in: { type: i === 0 ? 'cut' : (s.type === 'reveal' ? 'cut' : 'fade'), duration: i === 0 ? 0 : 0.35 }
+    }));
+    const e = S.cleanEdit({ segments }, { shots, clips, qc, music: 'es-sync' });
+    assert.equal(e.music_grid_offset_s, e.music_start_s, 'grid offset must equal final music_start_s');
+    assert.equal(e.music_start_source, 'drop');
+    const drop = MUSIC.dropFor('es-sync');
+    const reveal = e.timeline[e.timeline.length - 1].start_s;
+    assert.ok(Math.abs((drop - e.music_start_s) - reveal) <= 1 / 30 + 1e-6, 'reveal cut is drop_s - music_start_s');
+    // Rebuilding the grid with the final offset still places the drop on the reveal cut
+    const grid = S.beatGrid('es-sync', e.total, e.music_start_s);
+    assert.ok(grid.some(x => Math.abs(x - reveal) < 0.02), 'drop-aligned beat sits on the reveal cut');
+    const downs = MUSIC.downbeatsFor('es-sync', e.total, e.music_start_s) || [];
+    assert.ok(downs.some(x => Math.abs(x - reveal) < 0.04), 'reveal sits on a downbeat');
+  } finally {
+    if (prevCat == null) delete process.env.EPIDEMIC_CATALOG; else process.env.EPIDEMIC_CATALOG = prevCat;
+  }
+});

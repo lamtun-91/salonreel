@@ -109,7 +109,16 @@ function buildEditPayload({ edit, clips, clipUrls, musicUrl, profile = {}, crops
   const approximations = [];
   const segs = Array.isArray(edit.segments) ? edit.segments : [];
   if (segs.length < 1) throw new Error('edit plan has no segments');
-  const lay = timelineLayout(segs);
+  // Prefer the cleaned timeline (already frame-quantized, with fades starting at beat - d/2) when it matches the segment list.
+  const lay = (Array.isArray(edit.timeline) && edit.timeline.length === segs.length)
+    ? (() => {
+        const starts = edit.timeline.map(x => +x.start_s), ends = edit.timeline.map(x => +x.end_s);
+        const durs = starts.map((s, i) => ends[i] - s);
+        const ds = starts.map((s, i) => i ? Math.max(0, (starts[i - 1] + durs[i - 1]) - s) : 0);
+        const total = ends[ends.length - 1];
+        return { durs, starts, ds, total };
+      })()
+    : timelineLayout(segs);
   const videoClips = [];
 
   for (let i = 0; i < segs.length; i++) {

@@ -27,15 +27,38 @@ function record(id) {
 const fileFor = id => { const t = record(id); return t && t.file && fs.existsSync(t.file) ? t.file : null; };
 const bpmFor = id => record(id)?.bpm || 100;
 const dropFor = id => record(id)?.drop_s ?? null;
-// Epidemic beat timestamps in *output* time (track time minus musicOffset). Mixkit returns null so the studio keeps its uniform BPM grid.
-function beatsFor(id, total, musicOffset = 0) {
-  const t = epidemicOf(id) || (TRACKS[resolve(id)] && TRACKS[resolve(id)].beats_s ? TRACKS[resolve(id)] : null);
-  const times = t && Array.isArray(t.beats_s) ? t.beats_s : null;
-  if (!times || times.length < 2) return null;
-  const off = +musicOffset || 0, r2 = x => Math.round(x * 100) / 100;
-  const out = times.map(b => r2(b - off)).filter(b => b >= -0.005 && b <= (+total || 0) + 0.05).map(b => b < 0 ? 0 : b);
+// Epidemic beats as {t, pos} (pos 1 = downbeat). Output times are track time minus musicOffset. Mixkit returns null.
+const ms = t => Math.round(+t * 1000) / 1000;
+function epidemicRecord(id) {
+  return epidemicOf(id) || (TRACKS[resolve(id)] && (TRACKS[resolve(id)].beats_s || TRACKS[resolve(id)].beats) ? TRACKS[resolve(id)] : null);
+}
+function beatsMetaFor(id) {
+  const t = epidemicRecord(id); if (!t) return null;
+  if (Array.isArray(t.beats) && t.beats.length) return t.beats.map(b => ({ t: +(b.t != null ? b.t : b.time), pos: +((b.pos != null ? b.pos : b.value) || 0) }));
+  const downs = new Set(t.downbeats_s || []);
+  const times = t.beats_s || [];
+  if (!times.length) return null;
+  return times.map(x => ({ t: +x, pos: downs.has(+x) || downs.has(ms(+x)) ? 1 : 0 }));
+}
+function shiftBeats(arr, total, musicOffset = 0) {
+  if (!arr || arr.length < 2) return null;
+  const off = +musicOffset || 0;
+  const out = arr.map(b => ms((typeof b === 'number' ? b : b.t) - off)).filter(b => b >= -0.005 && b <= (+total || 0) + 0.05).map(b => b < 0 ? 0 : b);
   return out.length >= 2 ? out : null;
+}
+function beatsFor(id, total, musicOffset = 0) {
+  const meta = beatsMetaFor(id);
+  const times = meta ? meta.map(b => b.t) : null;
+  return shiftBeats(times, total, musicOffset);
+}
+function downbeatsFor(id, total, musicOffset = 0) {
+  const meta = beatsMetaFor(id);
+  const downs = meta ? meta.filter(b => b.pos === 1).map(b => b.t) : (epidemicRecord(id)?.downbeats_s || null);
+  if (!downs || downs.length < 1) return null;
+  const off = +musicOffset || 0;
+  const out = downs.map(b => ms(b - off)).filter(b => b >= -0.005 && b <= (+total || 0) + 0.05).map(b => b < 0 ? 0 : b);
+  return out.length ? out : null;
 }
 // Storage key for the shared library copy (must pass storage.safeKey, which only allows projects/<id>/...)
 const storageKey = id => 'projects/library/music/' + require('path').basename(fileFor(id) || (resolve(id) + '.m4a'));
-module.exports = { storageKey, manifest, TRACKS, LEGACY, DEFAULT, MOOD_LABEL, resolve, fileFor, bpmFor, dropFor, beatsFor, source };
+module.exports = { storageKey, manifest, TRACKS, LEGACY, DEFAULT, MOOD_LABEL, resolve, fileFor, bpmFor, dropFor, beatsFor, beatsMetaFor, downbeatsFor, source };
