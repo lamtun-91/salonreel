@@ -1,7 +1,7 @@
 'use strict';
 // Epidemic Sound Partner API client (prototype). Auth is API Key as a Bearer token.
 // New integrations do not need the deprecated user-token / Partner Token flow.
-// Free tier is for local prototyping only: never log or commit the key, never set it on Render.
+// Free tier is for prototyping only: never log or commit the key.
 const fs = require('fs'), path = require('path'), { URLSearchParams } = require('url');
 
 const BASE = 'https://api.epidemicsound.com';
@@ -11,6 +11,7 @@ const DOWNLOAD_HARD_MAX = 19; // stop before ~20 of the free-tier ~25/month
 const DEFAULT_LEDGER = path.join(__dirname, 'data', 'epidemic', 'download_ledger.json');
 
 function key(env = process.env) { return String(env.EPIDEMIC_API_KEY || '').trim(); }
+function hasKey(env = process.env) { return !!key(env); }
 function redact(s, env = process.env) {
   s = String(s ?? '');
   const k = key(env);
@@ -114,7 +115,7 @@ async function downloadToFile(trackId, dest, o = {}) {
 }
 
 module.exports = {
-  BASE, DOWNLOAD_TARGET, DOWNLOAD_HARD_MAX, EpidemicError, key, redact, qs, request,
+  BASE, DOWNLOAD_TARGET, DOWNLOAD_HARD_MAX, EpidemicError, key, hasKey, redact, qs, request,
   search, moods, beats, highlights, stream, downloadLink, downloadToFile,
   readLedger, writeLedger, downloadCount, canDownload, ledgerPath
 };

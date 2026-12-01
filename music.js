@@ -10,14 +10,36 @@ const TRACKS = {};
 for (const t of manifest.tracks) {
   const salonMoods = ({ luxe: ['luxe'], chill: ['luxe', 'minimal'], warm: ['luxe', 'minimal'], upbeat: ['fun'], edm: ['fun'], edgy: ['fun'] })[t.mood] || [];
   TRACKS[t.id] = { label: `${t.label} · ${MOOD_LABEL[t.mood] || t.mood}`, name: t.label, mood: t.mood, moodLabel: MOOD_LABEL[t.mood] || t.mood,
-    moods: salonMoods, bpm: t.bpm, drop_s: t.drop_s, duration_s: t.duration_s, file: path.join(__dirname, t.file), ext: path.extname(t.file).slice(1),
+    moods: salonMoods, bpm: t.bpm, drop_s: t.drop_s, duration_s: t.duration_s, beat_offset_s: t.beat_offset_s || 0,
+    file: path.join(__dirname, t.file), ext: path.extname(t.file).slice(1),
     title: t.title, artist: t.artist, license: t.license, source_url: t.source_url };
 }
 TRACKS.none = { label: 'No music', name: 'No music', mood: 'none', moodLabel: 'No music', moods: [], bpm: 100 };
 // retired ffmpeg-synth placeholders -> closest real track (old projects keep working)
 const LEGACY = { velvet: 'velvet-house', glow: 'one-more-dance', silk: 'green-chair' };
 const DEFAULT = 'velvet-house';
+const C = require('./epidemic_client');
 const source = (env = process.env) => String(env.MUSIC_SOURCE || 'mixkit').toLowerCase() === 'epidemic' ? 'epidemic' : 'mixkit';
+function epidemicPins() {
+  const sl = (ES.loadShortlists().shortlists || {});
+  const pins = {};
+  for (const [mood, obj] of Object.entries(sl)) {
+    const pin = (obj.tracks || []).find(t => t.pin) || (obj.tracks || [])[0];
+    if (pin) pins[String(mood).toLowerCase()] = pin.id;
+  }
+  return pins;
+}
+function defaultTrack(mood, env = process.env) {
+  if (source(env) !== 'epidemic') return DEFAULT;
+  const pins = epidemicPins();
+  const m = String(mood || 'luxe').toLowerCase();
+  return pins[m] || pins.luxe || DEFAULT;
+}
+function defaultTracks(env = process.env) {
+  if (source(env) !== 'epidemic') return { luxe: DEFAULT, fun: DEFAULT, minimal: DEFAULT };
+  const pins = epidemicPins();
+  return { luxe: pins.luxe || DEFAULT, fun: pins.fun || DEFAULT, minimal: pins.minimal || DEFAULT };
+}
 const epidemicOf = id => (id && id !== 'none') ? ES.trackById(id) : null;
 const resolve = id => TRACKS[id] ? id : (LEGACY[id] || (epidemicOf(id) ? id : DEFAULT));
 function record(id) {
@@ -33,13 +55,30 @@ const ms = t => Math.round(+t * 1000) / 1000;
 function epidemicRecord(id) {
   return epidemicOf(id) || (TRACKS[resolve(id)] && (TRACKS[resolve(id)].beats_s || TRACKS[resolve(id)].beats) ? TRACKS[resolve(id)] : null);
 }
+function syntheticBeats(bpm, offset, duration) {
+  const p = 60 / (+bpm || 100);
+  let t0 = +offset || 0;
+  if (t0 >= p) t0 = t0 % p;
+  const end = Math.max(+duration || 60, 8) + 2;
+  const out = [];
+  let i = 0, t = t0;
+  while (t <= end + 1e-9) {
+    out.push({ t: ms(t), pos: (i % 4 === 0) ? 1 : 0 });
+    t += p; i++;
+  }
+  return out.length >= 2 ? out : null;
+}
 function beatsMetaFor(id) {
-  const t = epidemicRecord(id); if (!t) return null;
-  if (Array.isArray(t.beats) && t.beats.length) return t.beats.map(b => ({ t: +(b.t != null ? b.t : b.time), pos: +((b.pos != null ? b.pos : b.value) || 0) }));
-  const downs = new Set(t.downbeats_s || []);
-  const times = t.beats_s || [];
-  if (!times.length) return null;
-  return times.map(x => ({ t: +x, pos: downs.has(+x) || downs.has(ms(+x)) ? 1 : 0 }));
+  const t = epidemicRecord(id);
+  if (t) {
+    if (Array.isArray(t.beats) && t.beats.length) return t.beats.map(b => ({ t: +(b.t != null ? b.t : b.time), pos: +((b.pos != null ? b.pos : b.value) || 0) }));
+    const downs = new Set(t.downbeats_s || []);
+    const times = t.beats_s || [];
+    if (times.length) return times.map(x => ({ t: +x, pos: downs.has(+x) || downs.has(ms(+x)) ? 1 : 0 }));
+  }
+  const rec = (id && id !== 'none' && (TRACKS[id] || TRACKS[resolve(id)])) ? TRACKS[resolve(id)] : null;
+  if (rec && rec.bpm) return syntheticBeats(rec.bpm, rec.beat_offset_s || 0, rec.duration_s || 60);
+  return null;
 }
 function shiftBeats(arr, total, musicOffset = 0) {
   if (!arr || arr.length < 2) return null;
@@ -60,6 +99,25 @@ function downbeatsFor(id, total, musicOffset = 0) {
   const out = downs.map(b => ms(b - off)).filter(b => b >= -0.005 && b <= (+total || 0) + 0.05).map(b => b < 0 ? 0 : b);
   return out.length ? out : null;
 }
+// Pick the track that will actually play so edit planning matches the render.
+// Epidemic pins are used when the file is cached (local/R2) or a key is present to download at render.
+// Otherwise plan (and render) the Mixkit default so beat reports stay consistent.
+async function resolvePlayable(id, { mood, env = process.env, storage, fetchImpl } = {}) {
+  if (!id || id === 'none') return { track: 'none', file: null, fallback: false };
+  if (TRACKS[id] || LEGACY[id]) {
+    const tid = resolve(id);
+    return { track: tid, file: fileFor(tid), fallback: false };
+  }
+  if (source(env) === 'epidemic') {
+    try { await ES.ensureEnriched(id, { env, storage, fetchImpl }); } catch {}
+    const available = await ES.fileAvailable(id, { env, storage }).catch(() => false);
+    if (available || C.hasKey(env)) return { track: id, file: fileFor(id), fallback: false };
+    return { track: DEFAULT, file: fileFor(DEFAULT), fallback: true, requested: id, reason: 'no_key' };
+  }
+  const tid = resolve(id);
+  return { track: tid, file: fileFor(tid), fallback: false };
+}
+
 // Storage key for the shared library copy (must pass storage.safeKey, which only allows projects/<id>/...)
 const storageKey = id => 'projects/library/music/' + require('path').basename(fileFor(id) || (resolve(id) + '.m4a'));
 function listTracks() {
@@ -77,5 +135,5 @@ function orderForMood(tracks, mood) {
   const rest = tracks.filter(t => t.id !== 'none' && !match.includes(t));
   return { none, match, rest };
 }
-module.exports = { storageKey, manifest, TRACKS, LEGACY, DEFAULT, MOOD_LABEL, resolve, fileFor, bpmFor, dropFor, beatsFor, beatsMetaFor, downbeatsFor, source, listTracks, orderForMood };
+module.exports = { storageKey, manifest, TRACKS, LEGACY, DEFAULT, MOOD_LABEL, resolve, fileFor, bpmFor, dropFor, beatsFor, beatsMetaFor, downbeatsFor, source, listTracks, orderForMood, defaultTrack, defaultTracks, epidemicPins, resolvePlayable, syntheticBeats };
 

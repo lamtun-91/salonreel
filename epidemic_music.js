@@ -6,12 +6,28 @@ const C = require('./epidemic_client');
 
 const DEFAULT_CATALOG = path.join(__dirname, 'data', 'epidemic', 'catalog.json');
 const DEFAULT_CACHE = path.join(__dirname, 'data', 'epidemic', 'cache');
+const SHIPPED_CATALOG = path.join(__dirname, 'epidemic_catalog.json');
 
 function catalogPath(env = process.env) { return env.EPIDEMIC_CATALOG || DEFAULT_CATALOG; }
 function cacheDir(env = process.env) { return env.EPIDEMIC_CACHE_DIR || DEFAULT_CACHE; }
 
+let _shipped;
+function loadShipped() {
+  if (_shipped) return _shipped;
+  try { _shipped = JSON.parse(fs.readFileSync(SHIPPED_CATALOG, 'utf8')); }
+  catch { _shipped = { tracks: [] }; }
+  return _shipped;
+}
+
+// Runtime catalog (EPIDEMIC_CATALOG) isolates tests. Production merges the shipped 30-track metadata catalog.
 function loadCatalog(env = process.env) {
-  try { return JSON.parse(fs.readFileSync(catalogPath(env), 'utf8')); } catch { return { tracks: [] }; }
+  let runtime = { tracks: [] };
+  try { runtime = JSON.parse(fs.readFileSync(catalogPath(env), 'utf8')); } catch {}
+  if (env.EPIDEMIC_CATALOG) return runtime;
+  const by = {};
+  for (const t of (loadShipped().tracks || [])) by[t.id] = t;
+  for (const t of (runtime.tracks || [])) by[t.id] = { ...by[t.id], ...t };
+  return { tracks: Object.values(by) };
 }
 function saveCatalog(cat, env = process.env) {
   const f = catalogPath(env);
@@ -288,6 +304,60 @@ function shortlistRaw(id) {
 }
 function r2Key(id) { return 'projects/library/music/epidemic/' + id + '.mp3'; }
 function r2LedgerKey() { return 'projects/library/music/epidemic/ledger.json'; }
+function r2MetaKey(id) { return 'projects/library/music/epidemic/meta/' + id + '.json'; }
+
+function hasBeatData(t) {
+  if (!t) return false;
+  const beats = t.beats || t.beats_s || [];
+  const downs = t.downbeats_s || (Array.isArray(t.beats) ? t.beats.filter(b => b && b.pos === 1) : []);
+  return beats.length >= 8 && downs.length >= 2;
+}
+
+function slimMeta(t) {
+  if (!t) return t;
+  const { file, preview_url, link, ...rest } = t;
+  return rest;
+}
+
+async function fileAvailable(id, { env = process.env, storage } = {}) {
+  const dest = path.join(cacheDir(env), String(id) + '.mp3');
+  if (fs.existsSync(dest) && fs.statSync(dest).size > 1000) return true;
+  try {
+    const st = storage || require('./storage');
+    if (await st.exists(r2Key(id))) return true;
+  } catch {}
+  return false;
+}
+
+// Free beats/highlights only (never download). Uses shipped catalog, then R2 meta, then the API when a key is present.
+async function ensureEnriched(trackId, { env = process.env, fetchImpl, storage } = {}) {
+  const id = String(trackId || '');
+  if (!id || id === 'none') return null;
+  let t = trackById(id, env);
+  if (hasBeatData(t)) {
+    try {
+      const st = storage || require('./storage');
+      if (!(await st.exists(r2MetaKey(id)).catch(() => false))) await st.putJSON(r2MetaKey(id), slimMeta(t));
+    } catch {}
+    return t;
+  }
+  const st = storage || require('./storage');
+  try {
+    if (await st.exists(r2MetaKey(id))) {
+      const remote = await st.getJSON(r2MetaKey(id));
+      if (hasBeatData(remote)) { upsert(remote, env); return trackById(id, env) || remote; }
+    }
+  } catch {}
+  if (!C.hasKey(env)) return t || null;
+  const sl = shortlistRaw(id) || {};
+  const raw = t || { id, title: sl.title, bpm: sl.bpm, length: sl.duration_s, mainArtists: sl.artist ? [sl.artist] : [], hasVocals: sl.hasVocals, moods: sl.moods };
+  const enriched = await enrich(raw, { env, fetchImpl });
+  if (sl.drop_s != null) enriched.drop_s = sl.drop_s;
+  else if (t && t.drop_s != null) enriched.drop_s = t.drop_s;
+  upsert(enriched, env);
+  try { await st.putJSON(r2MetaKey(id), slimMeta(enriched)); } catch {}
+  return enriched;
+}
 
 // Resolve a cached mp3: local file, then R2 (projects/library/music/epidemic/{id}.mp3), then download once (never re-download).
 // Throws EpidemicError download_cap when the count would reach DOWNLOAD_HARD_MAX (~19, stop before 20).
@@ -329,5 +399,6 @@ async function syncLedgerFromR2(env = process.env, storage) {
 module.exports = {
   catalogPath, cacheDir, loadCatalog, saveCatalog, trackById, has, upsert,
   artistsOf, moodsOf, genresOf, pickHighlight, parseBeats, beatsSeconds, downbeatsOf, highlightDrop, energyDrop, dropFrom, stftBands, toTrack, enrich,
-  loadShortlists, listPickerTracks, shortlistRaw, ensureCached, syncLedgerFromR2, r2Key
+  loadShortlists, listPickerTracks, shortlistRaw, ensureCached, syncLedgerFromR2, r2Key, r2MetaKey,
+  loadShipped, hasBeatData, slimMeta, fileAvailable, ensureEnriched, SHIPPED_CATALOG
 };

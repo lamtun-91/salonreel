@@ -34,7 +34,13 @@ test('epidemic: default music source is mixkit and Mixkit resolve/bpm/drop/files
   assert.ok(MUSIC.fileFor('velvet-house'));
   assert.equal(MUSIC.bpmFor('velvet-house'), MUSIC.TRACKS['velvet-house'].bpm);
   assert.equal(MUSIC.dropFor('velvet-house'), MUSIC.TRACKS['velvet-house'].drop_s);
-  assert.equal(MUSIC.beatsFor('velvet-house', 10), null, 'Mixkit has no Epidemic beat array');
+  const mixBeats = MUSIC.beatsFor('velvet-house', 20, 0);
+  assert.ok(Array.isArray(mixBeats) && mixBeats.length >= 4, 'Mixkit exposes a synthetic beat grid so fallback reports can pass');
+  const downs = MUSIC.downbeatsFor('velvet-house', 30, 0);
+  assert.ok(downs && downs.length, 'Mixkit downbeats exist');
+  const drop = MUSIC.dropFor('velvet-house');
+  const nearest = downs.reduce((a, b) => Math.abs(b - drop) < Math.abs(a - drop) ? b : a, downs[0]);
+  assert.ok(Math.abs(nearest - drop) <= 0.04, 'velvet-house drop sits on a downbeat of the synthetic grid');
 });
 
 test('epidemic: API key is a Bearer token; no user-token flow is required', async () => {
@@ -103,7 +109,8 @@ test('epidemic: catalog tracks map into bpm, drop_s, duration_s and beatsFor dri
   assert.ok(grid.includes(8) || grid.some(x => Math.abs(x - 8) < 0.02), 'drop-aligned downbeat at reveal');
   assert.ok(grid.every((x, i) => i === 0 || x >= grid[i - 1]));
   const mix = S.beatGrid('velvet-house', 10);
-  assert.ok(Math.abs(mix[1] - 60 / MUSIC.bpmFor('velvet-house')) < 0.011);
+  assert.ok(mix.length >= 2);
+  assert.ok(Math.abs((mix[1] - mix[0]) - 60 / MUSIC.bpmFor('velvet-house')) < 0.011);
   } finally { if (prevCat == null) delete process.env.EPIDEMIC_CATALOG; else process.env.EPIDEMIC_CATALOG = prevCat; }
 });
 
@@ -213,4 +220,94 @@ test('epidemic: cleanEdit grid offset equals final music_start_s and is not reco
   } finally {
     if (prevCat == null) delete process.env.EPIDEMIC_CATALOG; else process.env.EPIDEMIC_CATALOG = prevCat;
   }
+});
+
+test('epidemic: shipped catalog covers all 30 shortlist tracks with beats and downbeats', () => {
+  const sl = require('../epidemic_shortlists.json').shortlists;
+  const cat = require('../epidemic_catalog.json');
+  assert.equal((cat.tracks || []).length, 30);
+  const by = Object.fromEntries(cat.tracks.map(t => [t.id, t]));
+  let n = 0;
+  for (const obj of Object.values(sl)) {
+    for (const t of obj.tracks || []) {
+      n++;
+      const rec = by[t.id];
+      assert.ok(rec, t.id);
+      assert.ok((rec.beats || rec.beats_s || []).length >= 8, t.id + ' beats');
+      assert.ok((rec.downbeats_s || []).length >= 2, t.id + ' downbeats');
+      assert.equal(rec.drop_s, t.drop_s, t.id + ' drop');
+      assert.ok(!rec.preview_url && !rec.file, 'no preview/file on shipped catalog');
+    }
+  }
+  assert.equal(n, 30);
+  assert.equal(by['ca634078-c15b-3e2f-b806-6931bc1c394d'].drop_s, 11.32);
+  assert.equal(by['0b964bf5-f69c-4b5e-bb32-98a5f111a0b3'].drop_s, 20.68);
+});
+
+test('epidemic: defaultTrack follows MUSIC_SOURCE and mood', () => {
+  assert.equal(MUSIC.defaultTrack('Luxe', {}), 'velvet-house');
+  assert.equal(MUSIC.defaultTrack('Fun', { MUSIC_SOURCE: 'mixkit' }), 'velvet-house');
+  const env = { MUSIC_SOURCE: 'epidemic' };
+  assert.equal(MUSIC.defaultTrack('Luxe', env), 'ca634078-c15b-3e2f-b806-6931bc1c394d');
+  assert.equal(MUSIC.defaultTrack('Fun', env), 'd962e139-ced7-43fb-a208-0739dde7a58f');
+  assert.equal(MUSIC.defaultTrack('Minimal', env), '0b964bf5-f69c-4b5e-bb32-98a5f111a0b3');
+  const all = MUSIC.defaultTracks(env);
+  assert.equal(all.luxe, 'ca634078-c15b-3e2f-b806-6931bc1c394d');
+  assert.equal(MUSIC.defaultTracks({}).luxe, 'velvet-house');
+});
+
+test('epidemic: resolvePlayable falls back to Mixkit when the key is missing and the file is not cached', async () => {
+  const env = { MUSIC_SOURCE: 'epidemic', EPIDEMIC_CACHE_DIR: path.join(TMP, 'empty-cache-resolve'), EPIDEMIC_CATALOG: path.join(TMP, 'empty-cat-resolve.json') };
+  fs.mkdirSync(env.EPIDEMIC_CACHE_DIR, { recursive: true });
+  const pin = 'ca634078-c15b-3e2f-b806-6931bc1c394d';
+  const storage = { exists: async () => false, getJSON: async () => null, putJSON: async () => {}, getFile: async () => {}, putFile: async () => {} };
+  const r = await MUSIC.resolvePlayable(pin, { mood: 'Luxe', env, storage });
+  assert.equal(r.fallback, true);
+  assert.equal(r.track, 'velvet-house');
+  assert.equal(r.reason, 'no_key');
+  assert.ok(r.file && fs.existsSync(r.file));
+});
+
+test('epidemic: resolvePlayable keeps the Epidemic pin when a key is present (no download in this test)', async () => {
+  const env = { MUSIC_SOURCE: 'epidemic', EPIDEMIC_API_KEY: 'test-epidemic-key', EPIDEMIC_CACHE_DIR: path.join(TMP, 'empty-cache-keep') };
+  fs.mkdirSync(env.EPIDEMIC_CACHE_DIR, { recursive: true });
+  const pin = 'd962e139-ced7-43fb-a208-0739dde7a58f';
+  const storage = { exists: async () => false, getJSON: async () => null, putJSON: async () => {}, getFile: async () => {}, putFile: async () => {} };
+  const r = await MUSIC.resolvePlayable(pin, { mood: 'Fun', env, storage });
+  assert.equal(r.fallback, false);
+  assert.equal(r.track, pin);
+});
+
+test('epidemic: ensureEnriched uses shipped/R2 metadata and never hits download', async () => {
+  const calls = [];
+  const fetchImpl = async (url) => { calls.push(String(url)); return { ok: true, status: 200, text: async () => '{}', arrayBuffer: async () => Buffer.from([]) }; };
+  const writes = [];
+  const storage = { exists: async () => false, getJSON: async () => null, putJSON: async (k, v) => { writes.push(k); }, getFile: async () => { throw new Error('no'); }, putFile: async () => {} };
+  const t = await ES.ensureEnriched('ca634078-c15b-3e2f-b806-6931bc1c394d', { fetchImpl, storage });
+  assert.ok(t && t.beats && t.beats.length);
+  assert.equal(t.drop_s, 11.32);
+  assert.ok(calls.every(u => !/\/download/.test(u)), 'no download URL');
+  assert.ok(writes.some(k => /\/meta\//.test(k)));
+});
+
+test('epidemic: Mixkit fallback plan snaps to Mixkit drop and sets music_grid_offset_s', () => {
+  const shots = S.mockShots({ style: 'Reveal-only', mood: 'Luxe' }).shots;
+  const clips = {};
+  for (const s of shots) clips[s.id] = { duration: 8, src_start: 0 };
+  const qc = { clips: shots.map(s => ({ shot_id: s.id, usable: true, has_haircut: s.type === 'reveal' })) };
+  const segs = shots.map(s => ({ shot_id: s.id, in_s: 0, out_s: 4, speed: 1, transition_in: 'cut' }));
+  const e = S.cleanEdit({ segments: segs }, { shots, clips, qc, music: 'velvet-house', mood: 'Luxe', style: 'Reveal-only' });
+  assert.equal(e.track, 'velvet-house');
+  assert.ok(e.music_grid_offset_s != null, 'snap path sets music_grid_offset_s');
+  assert.equal(e.music_grid_offset_s, e.music_start_s);
+  const drop = MUSIC.dropFor('velvet-house');
+  const dropAt = drop - e.music_start_s;
+  assert.ok(Math.abs(e.reveal_cut_s - dropAt) <= 0.04, 'reveal pinned to Mixkit drop');
+});
+
+test('epidemic: hasKey is a boolean and never returns the key value', () => {
+  assert.equal(C.hasKey({}), false);
+  assert.equal(C.hasKey({ EPIDEMIC_API_KEY: 'secret-value-xyz' }), true);
+  assert.equal(typeof C.hasKey({ EPIDEMIC_API_KEY: 'secret-value-xyz' }), 'boolean');
+  assert.notEqual(C.hasKey({ EPIDEMIC_API_KEY: 'secret-value-xyz' }), 'secret-value-xyz');
 });

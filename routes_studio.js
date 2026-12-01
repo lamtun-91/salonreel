@@ -54,7 +54,7 @@ module.exports = ({ app, llm, parseJSON, run, probe, cfg, TRACKS, D, id, wrap })
   app.get('/api/local/get', wrap(async (q, s) => { const k = st.verifyLocal(q.query, 'get'); if (q.query.dl) s.attachment(q.query.dl); s.sendFile(st.lp(k)); }));
 
   app.get('/api/studio/config', (q, s) => { const rp = SS.resolveProvider(); s.json({ storage: st.R2 ? 'r2' : 'local', llmLive: live(), provider: cfg().provider, renderProvider: rp.provider, renderProviderReason: rp.reason, styles: S.STYLES, moods: S.MOODS,
-    tracks: MUSIC.listTracks(), defaultTrack: MUSIC.DEFAULT, musicSource: MUSIC.source(), consent: CONSENT, bookingMax: SPEC.BOOKING_MAX }); });
+    tracks: MUSIC.listTracks(), defaultTrack: MUSIC.defaultTrack(), defaultTracks: MUSIC.defaultTracks(), musicSource: MUSIC.source(), epidemicKeyPresent: require('./epidemic_client').hasKey(), consent: CONSENT, bookingMax: SPEC.BOOKING_MAX }); });
 
   // My Reels
   app.get('/api/projects', wrap(async (q, s) => {
@@ -66,7 +66,8 @@ module.exports = ({ app, llm, parseJSON, run, probe, cfg, TRACKS, D, id, wrap })
 
   // 1. create + shot list
   app.post('/api/projects', wrap(async (q, s) => {
-    const { profile = {}, style = 'Transformation', mood = 'Luxe', music = MUSIC.DEFAULT, captionsOn = false } = q.body;
+    const { profile = {}, style = 'Transformation', mood = 'Luxe', captionsOn = false } = q.body;
+    const music = q.body.music || MUSIC.defaultTrack(mood);
     try { SPEC.assertBooking(profile.booking); } catch (e) { return s.status(400).json({ error: e.message, code: e.code || 'booking_too_long' }); }
     profile.stylist_handle = SPEC.normalizeHandle(profile.stylist_handle || profile.handle);
     const resolved = music === 'none' ? 'none' : MUSIC.resolve(music);
@@ -201,7 +202,12 @@ module.exports = ({ app, llm, parseJSON, run, probe, cfg, TRACKS, D, id, wrap })
     const args = ['-y', '-threads', '1', '-i', acc], fc = [], last = '[0:v]tpad=stop_mode=clone:stop_duration=1[vp];[vp]';
     let music = p.musicOn !== false && e.track !== 'none' ? MUSIC.fileFor(e.track) : null; // no-music export: silent bed, same timing
     if (!music && p.musicOn !== false && e.track && e.track !== 'none' && MUSIC.source() === 'epidemic') {
-      try { music = await ES.ensureCached(e.track); } catch (err) { console.error('epidemic file missing, Mixkit fallback', err.code || err.message); music = MUSIC.fileFor(MUSIC.DEFAULT); }
+      try { music = await ES.ensureCached(e.track); }
+      catch (err) {
+        console.error('epidemic file missing, Mixkit fallback', err.code || err.message);
+        music = MUSIC.fileFor(MUSIC.DEFAULT);
+        e.track = MUSIC.DEFAULT;
+      }
     }
     const total = t, ass = path.join(dir, 'cap.ass');
     const lines = P.cleanSegments(e.overlays || [], total, 'text');
@@ -238,9 +244,10 @@ module.exports = ({ app, llm, parseJSON, run, probe, cfg, TRACKS, D, id, wrap })
       let track = e.track, local = MUSIC.fileFor(track);
       if (!local && MUSIC.source() === 'epidemic' && track) {
         try { local = await ES.ensureCached(track); }
-        catch (err) { console.error('epidemic cache failed, falling back to Mixkit', err.code || err.message); local = MUSIC.fileFor(MUSIC.DEFAULT); track = MUSIC.DEFAULT; }
+        catch (err) { console.error('epidemic cache failed, falling back to Mixkit', err.code || err.message); local = MUSIC.fileFor(MUSIC.DEFAULT); track = MUSIC.DEFAULT; e.track = track; }
       }
       if (!local) throw new Error('music file missing for track ' + track);
+      if (track !== e.track) e.track = track;
       const ms = Math.max(0, +e.music_start_s || 0), len = Math.round((e.total + 0.5) * 1000) / 1000;
       const tag = crypto.createHash('md5').update(JSON.stringify([track, ms, len])).digest('hex').slice(0, 10);
       const bed = path.join(cache(p.id), `bed_${tag}.wav`), key = `projects/${p.id}/music/bed_${tag}.wav`;
@@ -338,7 +345,13 @@ module.exports = ({ app, llm, parseJSON, run, probe, cfg, TRACKS, D, id, wrap })
     const p = await load(q.params.id);
     if (!p.gaps?.ready && !q.body.force) throw new Error('Fix the gap report first (missing/reshoot shots), or continue anyway');
     if (typeof q.body.captionsOn === 'boolean') p.captionsOn = q.body.captionsOn;
-    const ctx = { shots: p.plan.shots, clips: p.clips, qc: p.qc, mood: p.inputs.mood, music: p.inputs.music, style: p.inputs.style };
+    const playable = await MUSIC.resolvePlayable(p.inputs.music, { mood: p.inputs.mood });
+    if (playable.fallback) {
+      console.error('epidemic unavailable, planning Mixkit fallback', playable.reason);
+      p.music_fallback = { from: playable.requested, to: playable.track, reason: playable.reason };
+    }
+    p.inputs.music = playable.track;
+    const ctx = { shots: p.plan.shots, clips: p.clips, qc: p.qc, mood: p.inputs.mood, music: playable.track, style: p.inputs.style };
     if (live()) {
       const raw = parseJSON(await llm({ system: 'You are a short-form video editor. Reply with JSON only.', effort: 'low', text: S.editPrompt(ctx) }) /* low effort: ~30s instead of ~140s; the server clamps the plan anyway */);
       console.log('edit plan from AI:', (raw.segments || []).map(x => x.shot_id + ' ' + x.in_s + '-' + x.out_s + ' x' + x.speed).join(' | '));

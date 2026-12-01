@@ -23,7 +23,7 @@ test('legacy synth ids resolve to real tracks; no synth placeholders left', () =
 });
 test('beat grid uses each track bpm; drop-based music start lands the drop on the reveal, on the grid', () => {
   for (const t of M.manifest.tracks) {
-    const g = S.beatGrid(t.id, 10); assert.ok(Math.abs(g[1] - 60 / t.bpm) < 0.011, t.id);
+    const g = S.beatGrid(t.id, 10); assert.ok(g.length >= 2, t.id); assert.ok(Math.abs((g[1] - g[0]) - 60 / t.bpm) < 0.011, t.id);
     if (t.drop_s == null) continue;
     const reveal = Math.round(9 / (60 / t.bpm)) * (60 / t.bpm); // a reveal start on the beat grid
     const ms = S.musicStart(0, t.id, reveal);
