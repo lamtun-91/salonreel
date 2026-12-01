@@ -49,73 +49,299 @@ function typeFromMeta(product = {}) {
   return normalizeType(product.type) || typeFromName(product.name) || null;
 }
 
-// At most one llm/vision call. Prefer the stored type or a name keyword; fall back to "generic".
-async function inferType(product = {}, { llm, image, maxCalls = 1 } = {}) {
-  const known = typeFromMeta(product);
-  if (known) return { type: known, source: 'meta', calls: 0 };
-  if (!llm || maxCalls < 1) return { type: GENERIC, source: 'fallback', calls: 0 };
+// Type from meta or name first. Container comes from the product photo when a vision call is available.
+const CONTAINERS = Object.freeze(['dropper', 'pump', 'spray/mister', 'jar/tub', 'squeeze tube', 'bottle with flip cap', 'aerosol', 'other']);
+const CONTAINER_ALIASES = Object.freeze({
+  dropper: 'dropper', pipette: 'dropper', pipet: 'dropper', 'dropper bottle': 'dropper',
+  pump: 'pump', 'pump bottle': 'pump', 'pump dispenser': 'pump',
+  spray: 'spray/mister', mister: 'spray/mister', 'spray/mister': 'spray/mister', atomizer: 'spray/mister', 'spray bottle': 'spray/mister',
+  jar: 'jar/tub', tub: 'jar/tub', pot: 'jar/tub', 'jar/tub': 'jar/tub', 'jar tub': 'jar/tub',
+  tube: 'squeeze tube', 'squeeze tube': 'squeeze tube', squeeze: 'squeeze tube', 'squeeze-tube': 'squeeze tube',
+  'flip cap': 'bottle with flip cap', 'flip-cap': 'bottle with flip cap', flipcap: 'bottle with flip cap', 'bottle with flip cap': 'bottle with flip cap', 'flip top': 'bottle with flip cap',
+  aerosol: 'aerosol', 'spray can': 'aerosol',
+  other: 'other',
+});
+function normalizeContainer(s) {
+  const t = String(s || '').trim().toLowerCase().replace(/[_]+/g, ' ').replace(/\s+/g, ' ');
+  if (!t) return null;
+  if (CONTAINER_ALIASES[t]) return CONTAINER_ALIASES[t];
+  if (CONTAINERS.includes(t)) return t;
+  const keys = Object.keys(CONTAINER_ALIASES).sort((a, b) => b.length - a.length);
+  for (const k of keys) {
+    if (t.includes(k)) return CONTAINER_ALIASES[k];
+  }
+  return null;
+}
+
+const CLASSIFY_SYSTEM = 'You classify salon hair-care products. Reply with JSON only: {"type":"<type>","container":"<container>"}. No markdown, no extra keys.';
+
+function classifyUserText(product = {}) {
   const typesList = TYPES.join(', ');
-  const text = `Classify this hair-salon product as one of: ${typesList}. Reply with the type only, no punctuation. Name: ${product.name || 'unknown'}.`;
+  const containersList = CONTAINERS.join(', ');
+  return [
+    `Classify this hair-salon product.`,
+    `type must be one of: ${typesList}.`,
+    `container is the packaging visible in the attached photo, one of: ${containersList}.`,
+    `Name: ${product.name || 'unknown'}.`,
+    product.type ? `Reported type (confirm against the photo for container): ${product.type}.` : '',
+    'The action later must match the container in the photo: a pump is not a dropper, a jar is not a tube.',
+    'Reply with JSON only.',
+  ].filter(Boolean).join('\n');
+}
+
+function parseClassifyReply(raw, parseJSON = defaultParseJSON) {
+  const text = String(raw || '').trim();
   try {
-    const raw = await llm({ system: 'You classify salon hair-care products. Reply with a single type word.', effort: 'low', text, ...(image ? { images: [image] } : {}) });
-    const t = normalizeType(raw) || typeFromName(String(raw || ''));
-    return { type: t || GENERIC, source: t ? 'llm' : 'fallback', calls: 1 };
+    const j = typeof parseJSON === 'function' ? parseJSON(text) : defaultParseJSON(text);
+    const obj = Array.isArray(j) ? j[0] : j;
+    if (obj && typeof obj === 'object') {
+      const type = normalizeType(obj.type) || typeFromName(String(obj.type || '')) || typeFromName(text);
+      const container = normalizeContainer(obj.container) || normalizeContainer(text) || 'other';
+      return { type: type || null, container };
+    }
+  } catch {}
+  return { type: normalizeType(text) || typeFromName(text) || null, container: normalizeContainer(text) || 'other' };
+}
+
+async function inferProduct(product = {}, { llm, image, maxCalls = 1, parseJSON } = {}) {
+  const knownType = typeFromMeta(product);
+  const images = Array.isArray(image) ? image.filter(Boolean) : (image ? [image] : []);
+  const wantsVision = images.length > 0 && typeof llm === 'function' && maxCalls >= 1;
+  const wantsTypeLlm = !knownType && typeof llm === 'function' && maxCalls >= 1;
+  if (!wantsVision && !wantsTypeLlm) {
+    return {
+      type: knownType || GENERIC,
+      typeSource: knownType ? 'meta' : 'fallback',
+      container: 'other',
+      containerSource: 'unset',
+      source: knownType ? 'meta' : 'fallback',
+      calls: 0,
+    };
+  }
+  try {
+    const raw = await llm({
+      system: CLASSIFY_SYSTEM,
+      effort: 'low',
+      text: classifyUserText(product),
+      ...(images.length ? { images } : {}),
+    });
+    const parsed = parseClassifyReply(raw, parseJSON || defaultParseJSON);
+    const type = knownType || parsed.type || GENERIC;
+    const typeSource = knownType ? 'meta' : (parsed.type ? 'llm' : 'fallback');
+    const container = wantsVision ? (parsed.container || 'other') : 'other';
+    const containerSource = wantsVision ? (parsed.container && parsed.container !== 'other' ? 'llm' : (parsed.container === 'other' ? 'llm' : 'fallback')) : 'unset';
+    return { type, typeSource, container, containerSource, source: typeSource, calls: 1 };
   } catch {
-    return { type: GENERIC, source: 'fallback', calls: 1 };
+    return {
+      type: knownType || GENERIC,
+      typeSource: knownType ? 'meta' : 'fallback',
+      container: 'other',
+      containerSource: wantsVision ? 'fallback' : 'unset',
+      source: knownType ? 'meta' : 'fallback',
+      calls: 1,
+    };
   }
 }
 
+// At most one llm/vision call for type when no photo is present. Prefer the stored type or a name keyword; fall back to "generic".
+async function inferType(product = {}, opts = {}) {
+  const r = await inferProduct(product, opts);
+  return { type: r.type, source: r.typeSource || r.source, calls: r.calls };
+}
+
+const CAMERA_MOVES = Object.freeze([
+  { id: 'macro', label: 'macro', clause: 'holds in a macro close-up' },
+  { id: 'rack-focus', label: 'rack focus', clause: 'racks focus slowly' },
+  { id: 'slow-orbit', label: 'slow orbit', clause: 'makes a slow orbit' },
+  { id: 'slow-motion-push-in', label: 'slow-motion push-in', clause: 'makes a slow-motion push-in' },
+  { id: 'locked-off', label: 'locked-off', clause: 'stays locked-off and perfectly still' },
+]);
+const CANDIDATE_COUNT = 3;
+const IN_USE_ACTIONS = Object.freeze([
+  'section a length and smooth the product through it',
+  'rake with fingers through the mid-lengths',
+  'twist the ends to work the product in',
+]);
+
+function hashStr(s) {
+  let h = 2166136261;
+  const str = String(s || '');
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function pickCameraMoves(seed, { avoid = [], count = 2 } = {}) {
+  const used = new Set((avoid || []).map(m => (m && m.id) || m));
+  const start = hashStr(seed) % CAMERA_MOVES.length;
+  const out = [];
+  for (let i = 0; i < CAMERA_MOVES.length && out.length < count; i++) {
+    const move = CAMERA_MOVES[(start + i) % CAMERA_MOVES.length];
+    if (!used.has(move.id)) {
+      out.push(move);
+      used.add(move.id);
+    }
+  }
+  for (let i = 0; i < CAMERA_MOVES.length && out.length < count; i++) {
+    const move = CAMERA_MOVES[(start + i) % CAMERA_MOVES.length];
+    if (!out.some(m => m.id === move.id)) out.push(move);
+  }
+  return out;
+}
+
+function flavor(type) {
+  const t = normalizeType(type) || GENERIC;
+  if (t === 'serum' || t === 'oil' || t === 'gloss') return { drop: 'a golden drop', liquid: 'liquid', noun: t };
+  if (t === 'mask' || t === 'treatment') return { drop: 'a ribbon of cream', liquid: 'cream', noun: t };
+  if (t === 'styling cream') return { drop: 'a ribbon of cream', liquid: 'cream', noun: 'cream' };
+  if (t === 'shampoo') return { drop: 'a little lather', liquid: 'lather', noun: 'shampoo' };
+  if (t === 'conditioner') return { drop: 'a little conditioner', liquid: 'conditioner', noun: 'conditioner' };
+  if (t === 'spray' || t === 'leave-in') return { drop: 'a fine mist', liquid: 'mist', noun: t };
+  return { drop: 'a little product', liquid: 'the product', noun: 'product' };
+}
+
+// Shot menu keyed on type x container. Action must match the packaging in the first frame.
+function shotMenu(type, container) {
+  const t = normalizeType(type) || GENERIC;
+  const c = normalizeContainer(container) || 'other';
+  const f = flavor(t);
+  const byContainer = {
+    dropper: [
+      `a single ${f.drop} falls from the pipette into an open palm`,
+      `a macro of ${f.liquid} catching light as it beads at the pipette tip, then a drop falls`,
+    ],
+    pump: [
+      `a fingertip presses the pump and ${f.drop} lands in an open palm`,
+      `a macro of ${f.liquid} catching light as it leaves the pump, then a drop falls into the palm`,
+    ],
+    'spray/mister': [
+      'a fine mist bursts from the nozzle and catches backlight',
+      'a slow bloom of mist drifts from the nozzle and catches the light',
+    ],
+    'jar/tub': [
+      `fingers scoop a thick ribbon of ${f.liquid} from the jar`,
+      `a macro of the ${f.liquid} texture as fingers draw a ribbon from the jar`,
+    ],
+    'squeeze tube': [
+      `the tube squeezes a ribbon of ${f.liquid} onto the fingertips`,
+      `a macro of ${f.liquid} beading at the mouth of the tube, then a ribbon lands on the fingertips`,
+    ],
+    'bottle with flip cap': [
+      `a line of ${f.liquid} slides from the open flip cap into an open palm`,
+      `a macro of ${f.liquid} catching light as it leaves the open flip cap`,
+    ],
+    aerosol: [
+      'a fine burst of mist catches backlight as it leaves the nozzle',
+      'a slow bloom of mist drifts from the nozzle and catches the light',
+    ],
+    other: [
+      `a macro of ${f.liquid} catching light beside the upright ${f.noun}`,
+      `${f.drop} gathers and catches the light while the package stays upright`,
+    ],
+  };
+  if (t === 'shampoo' && (c === 'pump' || c === 'bottle with flip cap' || c === 'other')) {
+    byContainer[c] = [
+      'lather builds between open palms as a little shampoo is worked',
+      'a macro of foam gathering between the palms, then the lather builds',
+    ];
+  }
+  const product = (byContainer[c] || byContainer.other).slice();
+  const inUse = IN_USE_ACTIONS.slice();
+  return { type: t, container: c, product, inUse, pair: `${t}+${c}` };
+}
+
+function contradictsContainer(prompt, container) {
+  const c = normalizeContainer(container);
+  if (!c || c === 'other') return false;
+  const p = String(prompt || '');
+  const rules = {
+    dropper: /\bpump\b|\bmister\b|\baerosol\b|\bsqueez(?:e|es|ing)\b|\bscoop\b/i,
+    pump: /\bdropper\b|\bpipette\b|\bpipet\b|\bmister\b|\baerosol\b|\bscoop\b/i,
+    'spray/mister': /\bdropper\b|\bpipette\b|\bpipet\b|\bscoop\b|\bsqueez(?:e|es|ing)\b/i,
+    'jar/tub': /\bpump\b|\bdropper\b|\bpipette\b|\bpipet\b|\bmister\b|\baerosol\b|\bsqueez(?:e|es|ing)\b/i,
+    'squeeze tube': /\bpump\b|\bdropper\b|\bpipette\b|\bpipet\b|\bscoop\b|\bmister\b|\baerosol\b/i,
+    'bottle with flip cap': /\bdropper\b|\bpipette\b|\bpipet\b|\baerosol\b|\bscoop\b/i,
+    aerosol: /\bdropper\b|\bpipette\b|\bpipet\b|\bscoop\b|\bsqueez(?:e|es|ing)\b/i,
+  };
+  return !!(rules[c] && rules[c].test(p));
+}
+
+function scriptDetails(script) {
+  const text = String(script || '').replace(/\s+/g, ' ').trim();
+  if (!text) return [];
+  return text.split(/[.!;]/).map(s => s.replace(/^(then|and|then you|you)\s+/i, '').trim()).filter(s => s.length >= 8);
+}
+
+const LABEL_SAFE = 'The product stays upright and stationary, label facing the camera and sharp.';
+
+function sceneFallbackPrompt({ scene, type, container, camera, script, index = 0 }) {
+  const menu = shotMenu(type, container);
+  const cam = camera || CAMERA_MOVES[0];
+  const details = scriptDetails(script);
+  if (scene === 'in-use') {
+    const action = menu.inUse[index % menu.inUse.length];
+    const detail = details.find(d => /length|smooth|work|rake|section|twist|hair|palm/i.test(d)) || details[1] || details[0];
+    const extra = detail && !new RegExp(detail.slice(0, 12).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i').test(action) ? `, following ${detail[0].toLowerCase()}${detail.slice(1)}` : '';
+    return `The camera ${cam.clause} as a stylist's hands ${action}${extra}.`;
+  }
+  const action = menu.product[index % menu.product.length];
+  const detail = details[0];
+  const second = detail ? ` ${LABEL_SAFE}` : ` ${LABEL_SAFE}`;
+  return `The camera ${cam.clause} as ${action}.${second}`;
+}
+
 // Fallback beats when the vision writer fails. Index 0 is the product scene; index 1 is the in-use scene.
-const STILL = 'The product stays upright and stationary on the marble counter, label facing the camera and sharp.';
 function productBeat(detail) {
-  return `The camera eases forward as soft window light drifts across ${detail} standing upright on a marble salon counter. ${STILL}`;
+  return `The camera makes a slow-motion push-in as ${detail}. ${LABEL_SAFE}`;
 }
 function inUseBeat(action) {
-  return `The camera holds as a stylist's hands ${action}.`;
+  return `The camera stays locked-off and perfectly still as a stylist's hands ${action}.`;
 }
 const BEATS = Object.freeze({
   serum: [
-    productBeat('a pump serum bottle'),
-    inUseBeat('smooth a drop of serum through the mid-lengths of a seated customer\'s hair'),
+    productBeat('a fingertip presses the pump of a serum bottle and a golden drop lands in an open palm'),
+    inUseBeat('rake the serum through the mid-lengths of a seated customer\'s hair'),
   ],
   mask: [
-    productBeat('a cream hair-mask jar'),
-    inUseBeat('work a cream mask through the mid-lengths of a seated customer\'s hair'),
+    productBeat('fingers scoop a thick ribbon of cream from a hair-mask jar'),
+    inUseBeat('section a length and smooth the mask through a seated customer\'s hair'),
   ],
   spray: [
-    productBeat('a spray bottle'),
-    inUseBeat('mist the mid-lengths of a seated customer\'s hair'),
+    productBeat('a fine mist bursts from a spray bottle and catches backlight'),
+    inUseBeat('rake the mist through the mid-lengths of a seated customer\'s hair'),
   ],
   oil: [
-    productBeat('a dropper oil bottle'),
+    productBeat('a single golden drop falls from an oil dropper into an open palm'),
     inUseBeat('smooth a drop of oil through the mid-lengths of a seated customer\'s hair'),
   ],
   shampoo: [
-    productBeat('a shampoo bottle'),
+    productBeat('lather builds between open palms as a little shampoo is worked'),
     inUseBeat('work a lather through the hair lengths of a seated customer'),
   ],
   'styling cream': [
-    productBeat('a styling-cream jar or tube'),
+    productBeat('a styling-cream tube squeezes a ribbon of cream onto the fingertips'),
     inUseBeat('smooth styling cream through the mid-lengths of a seated customer\'s hair'),
   ],
   conditioner: [
-    productBeat('a conditioner bottle'),
+    productBeat('a line of conditioner slides into an open palm beside the upright bottle'),
     inUseBeat('smooth conditioner through the mid-lengths of a seated customer\'s hair'),
   ],
   'leave-in': [
-    productBeat('a leave-in bottle'),
+    productBeat('a fine mist of leave-in bursts from the nozzle and catches backlight'),
     inUseBeat('smooth leave-in care through the mid-lengths of a seated customer\'s hair'),
   ],
   gloss: [
-    productBeat('a gloss bottle'),
+    productBeat('a golden drop of gloss catches the light as it falls into an open palm'),
     inUseBeat('smooth a gloss through the mid-lengths of a seated customer\'s hair'),
   ],
   treatment: [
-    productBeat('a treatment bottle'),
+    productBeat('fingers draw a ribbon of treatment cream and it catches the light'),
     inUseBeat('smooth a treatment through the mid-lengths of a seated customer\'s hair'),
   ],
   generic: [
-    productBeat('a hair-care bottle or jar'),
+    productBeat('the product catches the light while the package stays upright on a marble salon counter'),
     inUseBeat('smooth the product through the mid-lengths of a seated customer\'s hair'),
   ],
 });
@@ -133,25 +359,29 @@ function cleanBeatPrompt(prompt, checkAll = checkFn()) {
 }
 
 // 1-2 beats for this reel. Scene 1 is always the product still; scene 2 is always in-use on the customer. Always blocklist-checked.
-function beatsFor({ type, script, name, count = MAX_CLIPS, checkAll } = {}) {
+function beatsFor({ type, script, name, count = MAX_CLIPS, checkAll, container, cameras } = {}) {
   const t = normalizeType(type) || typeFromName(name) || GENERIC;
-  const library = BEATS[t] || BEATS.generic;
+  const c = normalizeContainer(container);
   const scenes = ['product', 'in-use'];
+  const moves = (cameras && cameras.length >= 2) ? cameras : pickCameraMoves(`${t}|${name || ''}|${c || ''}`);
+  const library = c
+    ? scenes.map((scene, i) => sceneFallbackPrompt({ scene, type: t, container: c, camera: moves[i] || moves[0], script, index: i }))
+    : (BEATS[t] || BEATS.generic);
   const out = [];
   const n = Math.min(MAX_CLIPS, Math.max(1, count));
   for (let i = 0; i < n && i < library.length; i++) {
     const prompt = cleanBeatPrompt(library[i], checkAll);
-    if (prompt) out.push({ id: 'p' + (out.length + 1), type: t, prompt, start_s: 0, end_s: CLIP_SECONDS, duration: CLIP_SECONDS, status: 'planned', scene: scenes[i] || 'product' });
+    if (prompt) out.push({ id: 'p' + (out.length + 1), type: t, container: c || null, prompt, start_s: 0, end_s: CLIP_SECONDS, duration: CLIP_SECONDS, status: 'planned', scene: scenes[i] || 'product', camera: (moves[i] || moves[0] || null) && (moves[i] || moves[0]).id });
   }
   if (!out.length) {
     const prompt = cleanBeatPrompt((BEATS.generic[0]), checkAll);
-    if (prompt) out.push({ id: 'p1', type: t, prompt, start_s: 0, end_s: CLIP_SECONDS, duration: CLIP_SECONDS, status: 'planned', scene: 'product' });
+    if (prompt) out.push({ id: 'p1', type: t, container: c || null, prompt, start_s: 0, end_s: CLIP_SECONDS, duration: CLIP_SECONDS, status: 'planned', scene: 'product' });
   }
   return out;
 }
 
 
-// Tung's Runway prompt-writer rules, kept verbatim, plus the required two-scene structure.
+// Tung's Runway prompt-writer rules, kept verbatim, plus the required two-scene structure and Runway guide techniques.
 const TUNG_PROMPT_RULES = `You write Runway Gen-4.5 image-to-video prompts for salon product B-roll.
 Rules:
 - Describe ONLY motion: camera movement, subject action, environmental motion.
@@ -167,10 +397,25 @@ Return JSON: {"prompt", "duration": 5|10, "ratio": "720:1280",
 
 const PROMPT_SYSTEM = `${TUNG_PROMPT_RULES}
 
+Follow Runway's Image-to-Video and Gen-4 prompting guides: focus the text on motion; use positive phrasing; refer to subjects in general terms; use the structure "The camera [motion] as the subject [action]." Visual description is allowed only for a NEW element or interaction that is not already in the first frame (Runway's exception), such as a drop, a fingertip press, a ribbon of cream, or mist.
+
 Scenes (exactly two clips per promo):
-- Scene 1 (product): Keep the product upright and stationary; let light, liquid, or the environment move instead. The first attached image is this scene's first frame.
-- Scene 2 (in-use): A stylist's hands apply the product through the customer's hair lengths. Show only that application. The bottle or jar belongs in scene 1. The second attached image is this scene's first frame, with no bottle or jar in the shot.
-Reply with JSON: {"clips":[{"prompt", "duration": 5|10, "ratio": "720:1280", "rationale", "scene": "product"|"in-use"}]} for scene 1 then scene 2.`;
+- Scene 1 (product): Keep the product upright and stationary; let light, liquid, or the environment move instead. The bottle body and label stay upright and fixed in frame; hands, liquid, drop, cream, or mist do the moving. The first attached image is this scene's first frame.
+- Scene 2 (in-use): A stylist's hands apply the product through the customer's hair lengths. Show only that application, with a specific motion such as sectioning, raking with fingers, or twisting the ends. The bottle or jar belongs in scene 1. The second attached image is this scene's first frame, with no bottle or jar in the shot.
+
+The subject action in each scene must depend on BOTH the product type and the container visible in the first frame or product photo. The action must never contradict that container. Use the shot menu supplied in the user message (type x container). Examples: serum+dropper = a drop falls from the pipette; serum+pump = a press into the palm; cream+squeeze tube = a squeeze onto the fingertips; mask+jar/tub = a scoop of cream.
+
+Use a specific camera move and speed from the assigned vocabulary: macro, rack focus, slow orbit, slow-motion push-in, locked-off. Each scene in this promo gets a different assigned move, written into the first sentence. Optional sequential timing within 5 seconds is welcome ("X, then Y"). Pull one concrete detail from the reel script into each scene.
+
+Write ${CANDIDATE_COUNT} distinct candidate prompts per scene, then stop. Each candidate is at most 2 sentences, positive phrasing only, motion-focused, and label-safe for scene 1.
+Reply with JSON: {"clips":[{"scene":"product"|"in-use","candidates":[{"prompt", "duration": 5|10, "ratio": "720:1280", "rationale"}]}]} for scene 1 then scene 2, each with exactly ${CANDIDATE_COUNT} candidates.`;
+
+const SCORE_SYSTEM = `You score Runway image-to-video prompt candidates for salon product B-roll.
+Score each candidate from 0 to 10 using all three criteria:
+1. specific physical action: a concrete subject action (a drop falling, a pump press, a cream ribbon, a mist burst, lather, sectioning, raking, twisting the ends), not just light, a curtain, or a generic camera drift.
+2. distinct from the sibling scene: the action and camera move differ from the other scene.
+3. label-safe: the bottle or jar body and label stay upright and fixed; only hands, liquid, drop, cream, mist, or hair move. The action also matches the given container (a pump is not a dropper; a jar is not a tube).
+Return JSON only: {"scores":[{"scene":"product"|"in-use","index":0,"score":8,"reasons":"short reason"}]} with one entry per candidate.`;
 
 const BROLL_MODEL_ENV = 'RUNWAY_BROLL_MODEL';
 const NEGATION_RE = /\b(no|not|don't|dont|do not|never|avoid|without)\b/i;
@@ -193,8 +438,38 @@ function parsePromptReply(raw, parseJSON = defaultParseJSON) {
   const j = parseJSON(raw);
   if (Array.isArray(j)) return j;
   if (j && Array.isArray(j.clips)) return j.clips;
+  if (j && (Array.isArray(j.product) || Array.isArray(j['in-use']))) {
+    const out = [];
+    if (Array.isArray(j.product)) out.push({ scene: 'product', candidates: j.product });
+    if (Array.isArray(j['in-use'])) out.push({ scene: 'in-use', candidates: j['in-use'] });
+    return out;
+  }
   if (j && typeof j.prompt === 'string') return [j];
   throw new Error('unexpected JSON shape');
+}
+
+function parseCandidateSets(raw, parseJSON = defaultParseJSON) {
+  const arr = parsePromptReply(raw, parseJSON);
+  const sets = [];
+  for (let i = 0; i < arr.length; i++) {
+    const item = arr[i] || {};
+    const scene = item.scene === 'in-use' || item.scene === 'product' ? item.scene : (i === 0 ? 'product' : 'in-use');
+    let cands = [];
+    if (Array.isArray(item.candidates) && item.candidates.length) cands = item.candidates;
+    else if (typeof item.prompt === 'string') cands = [item];
+    if (!cands.length) continue;
+    sets.push({ scene, candidates: cands });
+  }
+  // Flat list of 3+ product then 3+ in-use prompts with scene tags
+  if (sets.length > 2 && sets.every(s => s.candidates.length === 1)) {
+    const grouped = { product: [], 'in-use': [] };
+    for (const s of sets) (grouped[s.scene] || grouped.product).push(s.candidates[0]);
+    const out = [];
+    if (grouped.product.length) out.push({ scene: 'product', candidates: grouped.product });
+    if (grouped['in-use'].length) out.push({ scene: 'in-use', candidates: grouped['in-use'] });
+    if (out.length) return out;
+  }
+  return sets;
 }
 
 // Default gen4_turbo. gen4.5 only when RUNWAY_BROLL_MODEL requests it and the $1/clip cap (and optional spend ledger remainder) allow a 5s clip.
@@ -217,7 +492,7 @@ function clampClipDuration(duration, model = RWC.DEFAULT_MODEL) {
   return d;
 }
 
-function assessWrittenClip(obj, { model, checkAll } = {}) {
+function assessWrittenClip(obj, { model, checkAll, container } = {}) {
   if (!obj || typeof obj.prompt !== 'string' || !String(obj.prompt).trim()) return { ok: false, reason: 'shape' };
   const prompt = String(obj.prompt).replace(/\s+/g, ' ').trim();
   const duration = clampClipDuration(obj.duration, model);
@@ -227,14 +502,16 @@ function assessWrittenClip(obj, { model, checkAll } = {}) {
   if (hasNegation(prompt)) return { ok: false, reason: 'negation', prompt, duration, ratio, rationale };
   const cleaned = cleanBeatPrompt(prompt, checkAll);
   if (!cleaned) return { ok: false, reason: 'blocklist', prompt, duration, ratio, rationale };
+  if (container && contradictsContainer(cleaned, container)) return { ok: false, reason: 'container', prompt: cleaned, duration, ratio, rationale };
   return { ok: true, reason: null, prompt: cleaned, duration, ratio, rationale };
 }
 
-function toBeat(v, i, { type, model, source }) {
+function toBeat(v, i, { type, model, source, container, camera, score }) {
   const scene = v.scene === 'in-use' || v.scene === 'product' ? v.scene : (i === 0 ? 'product' : 'in-use');
   return {
-    id: 'p' + (i + 1), type, prompt: v.prompt, start_s: 0, end_s: v.duration, duration: v.duration,
+    id: 'p' + (i + 1), type, container: container || null, prompt: v.prompt, start_s: 0, end_s: v.duration, duration: v.duration,
     ratio: v.ratio || '720:1280', rationale: v.rationale || null, model, source, status: 'planned', scene,
+    camera: camera ? (camera.id || camera) : null, score: score == null ? null : score,
   };
 }
 
@@ -249,42 +526,193 @@ async function jpegBase64(file) {
   } finally { try { fs.unlinkSync(tmp); } catch {} }
 }
 
-function promptUserText(ctx, count, extra = '') {
+function promptUserText(ctx, count, extra = '', hints = {}) {
+  const type = hints.type || ctx.type || 'unknown';
+  const container = hints.container || ctx.container || 'other';
+  const menu = hints.menu || shotMenu(type, container);
+  const cameras = hints.cameras || [];
   const lines = [
     `Product name: ${ctx.name || 'unknown'}.`,
-    `Product type: ${ctx.type || 'unknown'}.`,
+    `Product type: ${type}.`,
+    `Detected container: ${container}.`,
     `Reel script: ${ctx.script || ''}`,
     '',
+    `Shot menu for ${menu.pair}:`,
+    `Scene 1 (product) subject actions: ${menu.product.join('; ')}.`,
+    `Scene 2 (in-use) subject actions: ${menu.inUse.join('; ')}.`,
+    'The action must never contradict the container visible in the first frame or product photo.',
   ];
+  if (cameras[0]) lines.push(`Scene 1 assigned camera: ${cameras[0].label}.`);
+  if (cameras[1]) lines.push(`Scene 2 assigned camera: ${cameras[1].label}. Do not reuse the scene 1 camera.`);
+  const details = scriptDetails(ctx.script);
+  if (details.length) lines.push(`Pull one concrete detail from this script into each scene, in your own motion wording: ${details.slice(0, 4).join(' | ')}.`);
+  lines.push('You may use optional sequential timing within 5 seconds ("X, then Y").');
+  lines.push('');
   if (count >= 2) {
     lines.push('The first attached image is the product-scene first frame that will be sent to Runway (the product on the counter).');
     lines.push('The second attached image, when present, is the in-use first frame: a stylist\'s hands applying the product through the customer\'s hair lengths. This frame does not include the bottle or jar.');
     lines.push('A further attached image, when present, is the original product photo.');
-    lines.push('Write exactly two distinct scenes. Scene 1 is the product scene. Scene 2 is the in-use scene on the customer. Reply with JSON only as {"clips":[{"prompt":"...","duration":5,"ratio":"720:1280","rationale":"...","scene":"product"},{"prompt":"...","duration":5,"ratio":"720:1280","rationale":"...","scene":"in-use"}]}');
+    lines.push('Write exactly two distinct scenes. Scene 1 is the product scene. Scene 2 is the in-use scene on the customer.');
+    lines.push(`Reply with JSON only as {"clips":[{"scene":"product","candidates":[{"prompt":"...","duration":5,"ratio":"720:1280","rationale":"..."}]},{"scene":"in-use","candidates":[{"prompt":"...","duration":5,"ratio":"720:1280","rationale":"..."}]}]} with exactly ${CANDIDATE_COUNT} candidates in each scene, each following the system schema.`);
   } else {
     lines.push('The first attached image is the composited first frame that will be sent to Runway. The second attached image, when present, is the original product photo.');
-    lines.push('Write 1 scene for this promo. Reply with JSON only as {"clips":[{"prompt":"...","duration":5,"ratio":"720:1280","rationale":"...","scene":"product"}]} with exactly 1 clip object, following the system schema.');
+    lines.push(`Write 1 scene for this promo. Scene 1 is the product scene. Reply with JSON only as {"clips":[{"scene":"product","candidates":[{"prompt":"...","duration":5,"ratio":"720:1280","rationale":"..."}]}]} with exactly ${CANDIDATE_COUNT} candidates, following the system schema.`);
   }
   if (extra) lines.push('', extra);
   return lines.join('\n');
 }
 
+function physicalActionScore(prompt, scene) {
+  const p = String(prompt || '');
+  const actions = scene === 'in-use'
+    ? /section|rake|twisting the ends|twist the ends|smooth(?:s|ing)? the product through|work(?:s|ing)? the product/i
+    : /drop|pipette|press(?:es|ing)? the pump|lands in an open palm|scoop|ribbon|mist bursts|mist drifts|lather|foam|squeez(?:e|es|ing)|flip cap|catches (?:the )?light/i;
+  return actions.test(p) ? 3 : 0;
+}
+
+function isBlandMotion(prompt) {
+  const p = String(prompt || '');
+  const bland = /curtain|window light|slides across the marble|drifts across the marble|drifts across the label/i.test(p);
+  const action = physicalActionScore(p) >= 3;
+  return bland && !action;
+}
+
+function localCandidateScore(cand, { scene, siblingPrompt, container, script, camera } = {}) {
+  const prompt = String((cand && cand.prompt) || '');
+  let score = 4;
+  score += physicalActionScore(prompt, scene);
+  if (isBlandMotion(prompt)) score -= 3;
+  if (container && contradictsContainer(prompt, container)) score -= 4;
+  if (camera && camera.label && new RegExp(camera.label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i').test(prompt)) score += 1;
+  if (siblingPrompt) {
+    const a = prompt.toLowerCase(), b = String(siblingPrompt).toLowerCase();
+    if (a && b && a === b) score -= 3;
+    else if (a && b && a.slice(0, 48) === b.slice(0, 48)) score -= 1;
+    else score += 1;
+  }
+  const details = scriptDetails(script);
+  if (details.some(d => {
+    const key = d.toLowerCase().split(/\s+/).filter(w => w.length > 4).slice(0, 3);
+    return key.length && key.every(w => prompt.toLowerCase().includes(w));
+  })) score += 1;
+  if (scene === 'product' && /upright|stationary|label facing/i.test(prompt)) score += 1;
+  if (scene === 'in-use' && /hands/i.test(prompt) && /length|ends/i.test(prompt)) score += 1;
+  return Math.max(0, Math.min(10, score));
+}
+
+function parseScoreReply(raw, parseJSON = defaultParseJSON) {
+  const j = parseJSON(raw);
+  const arr = Array.isArray(j) ? j : (j && Array.isArray(j.scores) ? j.scores : null);
+  if (!arr) throw new Error('unexpected score shape');
+  return arr.map(s => ({
+    scene: s.scene === 'in-use' || s.scene === 'product' ? s.scene : null,
+    index: Number.isFinite(+s.index) ? +s.index : 0,
+    score: Math.max(0, Math.min(10, Number(s.score))),
+    reasons: s.reasons == null ? '' : String(s.reasons),
+  }));
+}
+
+async function scoreCandidateSets(sets, { llm, parseJSON, type, container, script, cameras, checkAll, model } = {}) {
+  const prepared = sets.map((set, si) => {
+    const scene = set.scene || (si === 0 ? 'product' : 'in-use');
+    const camera = (cameras || [])[si === 0 || scene === 'product' ? 0 : 1];
+    const candidates = (set.candidates || []).map((c, index) => {
+      const assessed = assessWrittenClip(c, { model, checkAll, container: scene === 'product' ? container : undefined });
+      return { ...assessed, scene, index, rationale: assessed.rationale, local: 0 };
+    });
+    return { scene, camera, candidates };
+  });
+  const siblingOf = (scene) => {
+    const other = prepared.find(s => s.scene !== scene);
+    const ok = other && other.candidates.find(c => c.ok);
+    return ok ? ok.prompt : (other && other.candidates[0] && other.candidates[0].prompt) || '';
+  };
+  for (const set of prepared) {
+    const sibling = siblingOf(set.scene);
+    for (const c of set.candidates) {
+      c.local = localCandidateScore(c, { scene: set.scene, siblingPrompt: sibling, container, script, camera: set.camera });
+      c.score = c.local;
+      c.reasons = 'local heuristic';
+    }
+  }
+  const needLlm = prepared.some(s => s.candidates.filter(c => c.ok).length >= 2) && typeof llm === 'function';
+  if (needLlm) {
+    const payload = prepared.map(s => ({
+      scene: s.scene,
+      candidates: s.candidates.map(c => ({ index: c.index, prompt: c.prompt, ok: c.ok })),
+    }));
+    try {
+      const raw = await llm({
+        system: SCORE_SYSTEM,
+        effort: 'low',
+        text: [
+          `Product type: ${type}. Container: ${container}.`,
+          `Script: ${script || ''}.`,
+          'Score every candidate. JSON only.',
+          JSON.stringify(payload),
+        ].join('\n'),
+      });
+      const scores = parseScoreReply(raw, parseJSON || defaultParseJSON);
+      for (const s of scores) {
+        const set = prepared.find(p => p.scene === s.scene) || prepared[0];
+        const cand = set && set.candidates[s.index];
+        if (!cand) continue;
+        cand.score = s.score;
+        cand.reasons = s.reasons || cand.reasons;
+      }
+    } catch {
+      // Keep local scores.
+    }
+  }
+  // Container contradiction always loses, even if the scorer liked it.
+  for (const set of prepared) {
+    for (const c of set.candidates) {
+      if (c.ok && container && contradictsContainer(c.prompt, container)) {
+        c.ok = false;
+        c.reason = 'container';
+        c.score = Math.min(c.score == null ? 0 : c.score, 2);
+      }
+    }
+  }
+  const winners = [];
+  const rejected = [];
+  for (const set of prepared) {
+    const ok = set.candidates.filter(c => c.ok);
+    ok.sort((a, b) => (b.score - a.score) || (a.index - b.index));
+    const win = ok[0] || null;
+    if (win) winners.push({ ...win, scene: set.scene, camera: set.camera });
+    for (const c of set.candidates) {
+      if (win && c.index === win.index && c.scene === win.scene) continue;
+      rejected.push({ scene: set.scene, prompt: c.prompt, rationale: c.rationale, score: c.score, reasons: c.reasons, ok: c.ok, reason: c.reason, index: c.index });
+    }
+  }
+  return { winners, rejected, scored: needLlm, sets: prepared };
+}
+
 // Vision LLM writes 1-2 Runway prompts from the composited first frame. On failure / invalid JSON, retry once, then fall back to BEATS.
-// A negation-word or blocklist miss also re-prompts once, then falls back.
+// A negation-word, blocklist, or container-contradiction miss also re-prompts once, then falls back.
+// When the writer returns 2+ candidates per scene, a cheap scoring pass keeps the best and stores the losers.
 async function writeRunwayPrompts(ctx = {}, opts = {}) {
   const env = opts.env || process.env;
   const count = Math.min(MAX_CLIPS, Math.max(1, ctx.count || MAX_CLIPS));
-  const type = normalizeType(ctx.type) || typeFromName(ctx.name) || GENERIC;
-  const model = brollModel(env, { ledgerStatus: opts.ledgerStatus });
   const checkAll = opts.checkAll || checkFn();
   const parseJSON = opts.parseJSON || defaultParseJSON;
-  const fallback = () => ({
-    clips: beatsFor({ type, name: ctx.name, script: ctx.script, count, checkAll }).map((b, i) => toBeat({ prompt: b.prompt, duration: b.duration, ratio: '720:1280', rationale: null }, i, { type, model, source: 'template' })),
-    source: 'template',
-    model,
-    calls: 0,
-  });
-  if (typeof opts.llm !== 'function') return fallback();
+
+  if (typeof opts.llm !== 'function' || (!(opts.images && opts.images.length) && !(ctx.firstFrame && fs.existsSync(ctx.firstFrame)) && !(ctx.productFile && fs.existsSync(ctx.productFile)))) {
+    const type = normalizeType(ctx.type) || typeFromName(ctx.name) || GENERIC;
+    const container = normalizeContainer(ctx.container);
+    const model = brollModel(env, { ledgerStatus: opts.ledgerStatus });
+    return {
+      clips: beatsFor({ type, name: ctx.name, script: ctx.script, count, checkAll, container }).map((b, i) => toBeat({ prompt: b.prompt, duration: b.duration, ratio: '720:1280', rationale: null, scene: b.scene }, i, { type, model, source: 'template', container, camera: b.camera })),
+      source: 'template',
+      model,
+      calls: 0,
+      type,
+      container: container || 'other',
+      detection: { type, typeSource: typeFromMeta({ type: ctx.type, name: ctx.name }) ? 'meta' : (type === GENERIC ? 'fallback' : 'meta'), container: container || 'other', containerSource: container ? 'ctx' : 'unset', source: 'ctx', calls: 0 },
+      rejected: [],
+    };
+  }
 
   let images = Array.isArray(opts.images) ? opts.images.slice() : [];
   if (!images.length) {
@@ -299,52 +727,119 @@ async function writeRunwayPrompts(ctx = {}, opts = {}) {
       if (b) images.push(b);
     }
   }
-  if (!images.length) return fallback();
+  if (!images.length) {
+    const type = normalizeType(ctx.type) || typeFromName(ctx.name) || GENERIC;
+    const model = brollModel(env, { ledgerStatus: opts.ledgerStatus });
+    return {
+      clips: beatsFor({ type, name: ctx.name, script: ctx.script, count, checkAll, container: ctx.container }).map((b, i) => toBeat({ prompt: b.prompt, duration: b.duration, ratio: '720:1280', rationale: null, scene: b.scene }, i, { type, model, source: 'template', container: ctx.container })),
+      source: 'template', model, calls: 0, type, container: normalizeContainer(ctx.container) || 'other',
+      detection: { type, container: normalizeContainer(ctx.container) || 'other', typeSource: 'meta', containerSource: ctx.container ? 'ctx' : 'unset', source: 'ctx', calls: 0 },
+      rejected: [],
+    };
+  }
+
+  let calls = 0;
+  let detection = opts.detection || null;
+  if (!detection) {
+    const knownContainer = normalizeContainer(ctx.container);
+    const productFileExists = ctx.productFile && fs.existsSync(ctx.productFile);
+    const classifyImage = productFileExists ? await jpegBase64(ctx.productFile) : images[0];
+    const shouldClassify = opts.classify !== false && typeof opts.llm === 'function' && classifyImage && !knownContainer;
+    if (shouldClassify) {
+      const inferred = await inferProduct({ name: ctx.name, type: ctx.type }, { llm: opts.llm, image: classifyImage, maxCalls: 1, parseJSON });
+      calls += inferred.calls;
+      detection = inferred;
+    } else {
+      const type = normalizeType(ctx.type) || typeFromName(ctx.name) || GENERIC;
+      detection = {
+        type, typeSource: typeFromMeta({ type: ctx.type, name: ctx.name }) ? 'meta' : (type === GENERIC ? 'fallback' : 'meta'),
+        container: knownContainer || 'other', containerSource: knownContainer ? 'ctx' : 'unset',
+        source: 'ctx', calls: 0,
+      };
+    }
+  }
+  const type = normalizeType(ctx.type) || typeFromName(ctx.name) || detection.type || GENERIC;
+  const container = normalizeContainer(ctx.container) || detection.container || 'other';
+  detection = { ...detection, type, container };
+  const model = brollModel(env, { ledgerStatus: opts.ledgerStatus });
+  const cameras = opts.cameras || pickCameraMoves(`${ctx.name || ''}|${type}|${container}`, { avoid: opts.usedCameraMoves || [] });
+  if (Array.isArray(opts.usedCameraMoves)) {
+    for (const m of cameras) opts.usedCameraMoves.push(m);
+  }
+  const menu = shotMenu(type, container);
+
+  const fallback = () => ({
+    clips: beatsFor({ type, name: ctx.name, script: ctx.script, count, checkAll, container: (container && container !== 'other') ? container : undefined, cameras }).map((b, i) => toBeat({ prompt: b.prompt, duration: b.duration, ratio: '720:1280', rationale: null, scene: b.scene }, i, { type, model, source: 'template', container, camera: cameras[i] })),
+    source: 'template',
+    model,
+    calls,
+    type,
+    container,
+    detection,
+    cameras: cameras.map(m => m.id),
+    rejected: [],
+  });
 
   const call = async (extra) => {
-    const raw = await opts.llm({ system: PROMPT_SYSTEM, effort: 'low', images, text: promptUserText(ctx, count, extra) });
-    const arr = parsePromptReply(raw, parseJSON);
-    if (!Array.isArray(arr) || arr.length < count) throw new Error('expected ' + count + ' clips');
-    return arr.slice(0, count);
+    const raw = await opts.llm({ system: PROMPT_SYSTEM, effort: 'low', images, text: promptUserText({ ...ctx, type, container }, count, extra, { type, container, menu, cameras }) });
+    const sets = parseCandidateSets(raw, parseJSON);
+    if (!Array.isArray(sets) || sets.length < count) throw new Error('expected ' + count + ' clips');
+    return sets.slice(0, count);
   };
 
-  const assessAll = (arr) => arr.map(obj => assessWrittenClip(obj, { model, checkAll }));
-  const allOk = rows => rows.length === count && rows.every(r => r.ok);
-
-  let calls = 0, rows, reason;
+  let sets;
   try {
     calls += 1;
-    rows = assessAll(await call());
+    sets = await call();
   } catch {
     try {
       calls += 1;
-      rows = assessAll(await call('Your last reply was not valid JSON in the required shape. Reply with JSON only as {"clips":[...]} with exactly ' + count + ' clip objects.'));
+      sets = await call('Your last reply was not valid JSON in the required shape. Reply with JSON only as {"clips":[...]} with exactly ' + count + ' scene objects, each with candidates.');
     } catch {
       const fb = fallback(); fb.calls = calls; return fb;
     }
   }
-  if (!allOk(rows)) {
-    reason = (rows.find(r => !r.ok) || {}).reason;
-    const hint = reason === 'negation'
-      ? 'Your last prompt used a negation word (no, not, don\'t, never, avoid, without). Rewrite with positive phrasing only. Reply with JSON only.'
-      : reason === 'blocklist'
-        ? 'Your last prompt was blocked by the content rules. Rewrite the motion description. Reply with JSON only.'
-        : 'Your last reply did not meet the schema (shape, at most two sentences, ratio 720:1280). Reply with JSON only.';
-    try {
-      calls += 1;
-      rows = assessAll(await call(hint));
-    } catch {
-      const fb = fallback(); fb.calls = calls; return fb;
-    }
-  }
-  if (!allOk(rows)) {
+
+  let scored;
+  try {
+    scored = await scoreCandidateSets(sets, { llm: opts.llm, parseJSON, type, container, script: ctx.script, cameras, checkAll, model });
+    if (scored.scored) calls += 1;
+  } catch {
     const fb = fallback(); fb.calls = calls; return fb;
   }
+
+  if (scored.winners.length < count) {
+    const reason = (scored.sets || []).flatMap(s => s.candidates).find(c => !c.ok);
+    const why = reason && reason.reason;
+    const hint = why === 'negation'
+      ? 'Your last prompt used a negation word (no, not, don\'t, never, avoid, without). Rewrite with positive phrasing only. Reply with JSON only.'
+      : why === 'blocklist'
+        ? 'Your last prompt was blocked by the content rules. Rewrite the motion description. Reply with JSON only.'
+        : why === 'container'
+          ? 'Your last prompt contradicted the container visible in the photo. The action must match the detected packaging. Reply with JSON only.'
+          : 'Your last reply did not meet the schema (shape, at most two sentences, ratio 720:1280, ' + CANDIDATE_COUNT + ' candidates per scene). Reply with JSON only.';
+    try {
+      calls += 1;
+      sets = await call(hint);
+      scored = await scoreCandidateSets(sets, { llm: opts.llm, parseJSON, type, container, script: ctx.script, cameras, checkAll, model });
+      if (scored.scored) calls += 1;
+    } catch {
+      const fb = fallback(); fb.calls = calls; return fb;
+    }
+  }
+  if (scored.winners.length < count) {
+    const fb = fallback(); fb.calls = calls; fb.rejected = scored.rejected || []; return fb;
+  }
   return {
-    clips: rows.map((r, i) => toBeat(r, i, { type, model, source: 'llm' })),
+    clips: scored.winners.slice(0, count).map((r, i) => toBeat(r, i, { type, model, source: 'llm', container, camera: r.camera, score: r.score })),
     source: 'llm',
     model,
     calls,
+    type,
+    container,
+    detection,
+    cameras: cameras.map(m => m.id),
+    rejected: scored.rejected || [],
   };
 }
 
@@ -858,10 +1353,12 @@ async function buildClips(promo, opts = {}) {
 
 module.exports = {
   MODE_ENV, MODE_VALUE, TYPES, GENERIC, CLIP_SECONDS, MAX_CLIPS, LABEL_SSIM_MIN, SURFACE, IN_USE_SURFACE, COMPOSE, CLIP_NAMES, BEATS,
-  TUNG_PROMPT_RULES, PROMPT_SYSTEM, BROLL_MODEL_ENV, NEGATION_RE,
-  enabled, normalizeType, typeFromName, typeFromMeta, inferType, beatsFor, cleanBeatPrompt, draftBrollSchema,
+  TUNG_PROMPT_RULES, PROMPT_SYSTEM, SCORE_SYSTEM, CLASSIFY_SYSTEM, BROLL_MODEL_ENV, NEGATION_RE,
+  CONTAINERS, CAMERA_MOVES, CANDIDATE_COUNT, IN_USE_ACTIONS,
+  enabled, normalizeType, typeFromName, typeFromMeta, normalizeContainer, inferType, inferProduct, classifyUserText, parseClassifyReply,
+  shotMenu, contradictsContainer, scriptDetails, pickCameraMoves, hashStr, beatsFor, cleanBeatPrompt, draftBrollSchema,
   plannedClipCount, clipEstimate, maxPromoUsd, cutoutProduct, composeFirstFrame, inUseSurfaceAvailable, prepareInUseFirstFrame, parseSsim, ssimOnPair, ssimFixedCrop, locateLabel, labelSimilarity,
   extractFrame, checkLabelWarp, staticPushIn, buildClips, LABEL_SEARCH,
-  hasNegation, sentenceCount, parsePromptReply, brollModel, clampClipDuration, assessWrittenClip, jpegBase64,
-  writeRunwayPrompts, promptUserText,
+  hasNegation, sentenceCount, parsePromptReply, parseCandidateSets, brollModel, clampClipDuration, assessWrittenClip, jpegBase64,
+  writeRunwayPrompts, promptUserText, localCandidateScore, scoreCandidateSets, parseScoreReply, flavor,
 };

@@ -80,6 +80,85 @@ test('m31: type inference uses meta or name first, one llm call, then generic fa
   assert.deepEqual(unreadable, { type: PB.GENERIC, source: 'fallback', calls: 1 });
 });
 
+test('m31: inferProduct returns type and container, and the shot menu is keyed on both', async () => {
+  assert.deepEqual(PB.CONTAINERS, ['dropper', 'pump', 'spray/mister', 'jar/tub', 'squeeze tube', 'bottle with flip cap', 'aerosol', 'other']);
+  assert.equal(PB.normalizeContainer('pipette'), 'dropper');
+  assert.equal(PB.normalizeContainer('Pump Bottle'), 'pump');
+  assert.equal(PB.normalizeContainer('jar'), 'jar/tub');
+  assert.equal(PB.normalizeContainer('squeeze-tube'), 'squeeze tube');
+  assert.equal(PB.normalizeContainer('flip cap'), 'bottle with flip cap');
+  assert.equal(PB.normalizeContainer('mister'), 'spray/mister');
+  assert.equal(PB.normalizeContainer(''), null);
+
+  // Type still comes from meta; container stays unset when there is no photo.
+  let calls = 0;
+  const noPhoto = await PB.inferProduct({ type: 'serum', name: 'Repair Serum' }, { llm: async () => { calls += 1; return '{"type":"oil","container":"dropper"}'; }, maxCalls: 1 });
+  assert.equal(noPhoto.type, 'serum');
+  assert.equal(noPhoto.typeSource, 'meta');
+  assert.equal(noPhoto.container, 'other');
+  assert.equal(noPhoto.containerSource, 'unset');
+  assert.equal(noPhoto.calls, 0);
+  assert.equal(calls, 0);
+
+  const dir = tmpDir();
+  const photo = path.join(dir, 'product.jpg');
+  execFileSync('ffmpeg', ['-y', '-f', 'lavfi', '-i', 'color=white:s=64x64', '-frames:v', '1', photo], { stdio: 'pipe' });
+  const image = photo; // inferProduct accepts a path via jpeg in writeRunwayPrompts; here pass base64-like by using the llm image arg as a flag
+  const b64 = require('fs').readFileSync(photo).toString('base64');
+  const fromVision = await PB.inferProduct({ type: 'serum', name: 'Repair Serum' }, {
+    llm: async ({ system, text, images, effort }) => {
+      calls += 1;
+      assert.equal(system, PB.CLASSIFY_SYSTEM);
+      assert.equal(effort, 'low');
+      assert.ok(images && images.length >= 1);
+      assert.match(text, /container/i);
+      return JSON.stringify({ type: 'oil', container: 'pump' });
+    },
+    image: b64,
+    maxCalls: 1,
+  });
+  assert.equal(fromVision.type, 'serum', 'meta type wins');
+  assert.equal(fromVision.typeSource, 'meta');
+  assert.equal(fromVision.container, 'pump');
+  assert.equal(fromVision.containerSource, 'llm');
+  assert.equal(fromVision.calls, 1);
+
+  const dropperMenu = PB.shotMenu('serum', 'dropper');
+  assert.match(dropperMenu.product.join(' '), /pipette|dropper/i);
+  assert.doesNotMatch(dropperMenu.product.join(' '), /\bpump\b/i);
+  const pumpMenu = PB.shotMenu('serum', 'pump');
+  assert.match(pumpMenu.product.join(' '), /press(?:es|ing)? the pump|the pump/i);
+  assert.doesNotMatch(pumpMenu.product.join(' '), /pipette|dropper/i);
+  const maskMenu = PB.shotMenu('mask', 'jar/tub');
+  assert.match(maskMenu.product.join(' '), /scoop|ribbon/i);
+  const creamMenu = PB.shotMenu('styling cream', 'squeeze tube');
+  assert.match(creamMenu.product.join(' '), /squeez/i);
+  assert.equal(PB.contradictsContainer('a drop falls from the pipette into an open palm', 'pump'), true);
+  assert.equal(PB.contradictsContainer('a fingertip presses the pump and a drop lands in an open palm', 'pump'), false);
+  assert.equal(PB.contradictsContainer('fingers scoop a thick ribbon of cream from the jar', 'jar/tub'), false);
+  assert.equal(PB.contradictsContainer('the tube squeezes a ribbon of cream onto the fingertips', 'jar/tub'), true);
+  assert.equal(PB.assessWrittenClip({ prompt: 'The camera holds as a drop falls from the pipette into an open palm. The product stays upright and stationary, label facing the camera and sharp.', duration: 5 }, { container: 'pump' }).ok, false);
+  assert.equal(PB.assessWrittenClip({ prompt: 'The camera holds as a fingertip presses the pump and a golden drop lands in an open palm. The product stays upright and stationary, label facing the camera and sharp.', duration: 5 }, { container: 'pump' }).ok, true);
+
+  const pumpBeats = PB.beatsFor({ type: 'serum', container: 'pump', name: 'Repair Serum', script: 'press the pump into your palm' });
+  assert.match(pumpBeats[0].prompt, /pump/i);
+  assert.doesNotMatch(pumpBeats[0].prompt, /pipette|dropper/i);
+  const dropperBeats = PB.beatsFor({ type: 'serum', container: 'dropper', name: 'Repair Serum' });
+  assert.match(dropperBeats[0].prompt, /pipette|dropper/i);
+  assert.doesNotMatch(dropperBeats[0].prompt, /\bpump\b/i);
+  const moves = PB.pickCameraMoves('Olya Atelier — Repair Serum');
+  assert.equal(moves.length, 2);
+  assert.notEqual(moves[0].id, moves[1].id);
+  const used = [];
+  const a = PB.pickCameraMoves('serum-reel', { avoid: used });
+  used.push(...a);
+  const b = PB.pickCameraMoves('mask-reel', { avoid: used });
+  assert.ok(a.every(m => !b.some(n => n.id === m.id)), 'later reels should not reuse earlier camera moves when avoid is passed');
+  assert.equal(PB.CAMERA_MOVES.length, 5);
+  assert.ok(PB.CAMERA_MOVES.every(m => ['macro', 'rack-focus', 'slow-orbit', 'slow-motion-push-in', 'locked-off'].includes(m.id)));
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('m31: beatsFor returns 1-2 blocklist-clean product-in-use beats per type', () => {
   const types = [...PB.TYPES, PB.GENERIC];
   for (const type of types) {
