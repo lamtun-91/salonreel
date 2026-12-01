@@ -110,7 +110,7 @@ test('epidemic: catalog tracks map into bpm, drop_s, duration_s and beatsFor dri
 test('epidemic: download ledger enforces the hard cap and records count', async () => {
   const env = envFor();
   fs.mkdirSync(TMP, { recursive: true });
-  C.writeLedger({ count: 10, items: [] }, env);
+  C.writeLedger({ count: C.DOWNLOAD_HARD_MAX, items: [] }, env);
   assert.equal(C.canDownload(1, env), false);
   const f = mockFetch(() => ({ status: 200, body: { url: 'https://cdn.example/x.mp3' } }));
   await assert.rejects(C.downloadToFile('t1', path.join(TMP, 'cache', 't1.mp3'), { fetchImpl: f, env }), e => e.code === 'download_cap');

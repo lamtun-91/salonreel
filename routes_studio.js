@@ -2,6 +2,9 @@
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const MUSIC = require('./music'), st = require('./storage'), S = require('./studio'), P = require('./pipeline'), SS = require('./shotstack');
 const MASTER = require('./master');
+const SPEC = require('./hair_reveal_spec');
+const PRE = require('./render_presets');
+const ES = require('./epidemic_music');
 const CONSENT = 'The client agreed to be featured online.';
 const P_outDur = sg => Math.round(SS.segmentTimelineDuration(sg) * 1000) / 1000;
 
@@ -51,7 +54,7 @@ module.exports = ({ app, llm, parseJSON, run, probe, cfg, TRACKS, D, id, wrap })
   app.get('/api/local/get', wrap(async (q, s) => { const k = st.verifyLocal(q.query, 'get'); if (q.query.dl) s.attachment(q.query.dl); s.sendFile(st.lp(k)); }));
 
   app.get('/api/studio/config', (q, s) => { const rp = SS.resolveProvider(); s.json({ storage: st.R2 ? 'r2' : 'local', llmLive: live(), provider: cfg().provider, renderProvider: rp.provider, renderProviderReason: rp.reason, styles: S.STYLES, moods: S.MOODS,
-    tracks: Object.entries(TRACKS).map(([k, v]) => ({ id: k, label: v.label, name: v.name, mood: v.mood, moodLabel: v.moodLabel, bpm: v.bpm, drop_s: v.drop_s ?? null })), defaultTrack: MUSIC.DEFAULT, consent: CONSENT }); });
+    tracks: MUSIC.listTracks(), defaultTrack: MUSIC.DEFAULT, musicSource: MUSIC.source(), consent: CONSENT, bookingMax: SPEC.BOOKING_MAX }); });
 
   // My Reels
   app.get('/api/projects', wrap(async (q, s) => {
@@ -63,10 +66,13 @@ module.exports = ({ app, llm, parseJSON, run, probe, cfg, TRACKS, D, id, wrap })
 
   // 1. create + shot list
   app.post('/api/projects', wrap(async (q, s) => {
-    const { profile = {}, style = 'Transformation', mood = 'Luxe', music = MUSIC.DEFAULT } = q.body;
-    const p = { id: crypto.randomBytes(6).toString('hex'), created: new Date().toISOString(), status: 'planning', profile, inputs: { style, mood, music: music === 'none' ? 'none' : MUSIC.resolve(music) }, clips: {} };
+    const { profile = {}, style = 'Transformation', mood = 'Luxe', music = MUSIC.DEFAULT, captionsOn = false } = q.body;
+    try { SPEC.assertBooking(profile.booking); } catch (e) { return s.status(400).json({ error: e.message, code: e.code || 'booking_too_long' }); }
+    profile.stylist_handle = SPEC.normalizeHandle(profile.stylist_handle || profile.handle);
+    const resolved = music === 'none' ? 'none' : MUSIC.resolve(music);
+    const p = { id: crypto.randomBytes(6).toString('hex'), created: new Date().toISOString(), status: 'planning', profile, captionsOn: !!captionsOn, inputs: { style, mood, music: resolved }, clips: {} };
     const ctx = { profile, style, mood, music: p.inputs.music };
-    p.plan = live() ? S.cleanShots(parseJSON(await llm({ system: 'You are a social video producer for hair salons. Reply with JSON only.', text: S.shotPrompt(ctx) })), style) : S.mockShots(ctx);
+    p.plan = live() ? S.cleanShots(parseJSON(await llm({ system: 'You are a social video producer for hair salons. Reply with JSON only.', text: S.shotPrompt(ctx) })), style, { mood, music: p.inputs.music, profile, language: profile.language }) : S.mockShots(ctx);
     p.plan.mode = live() ? 'live' : 'demo'; p.status = 'filming';
     s.json(await view(await save(p)));
   }));
@@ -146,9 +152,14 @@ module.exports = ({ app, llm, parseJSON, run, probe, cfg, TRACKS, D, id, wrap })
   }
   async function ensureMusicUrl(p, track) {
     if (track === 'none') return null;
-    const local = MUSIC.fileFor(track); if (!local) throw new Error('music file missing for track ' + track);
+    let local = MUSIC.fileFor(track);
+    if (!local && MUSIC.source() === 'epidemic' && track && track !== 'none') {
+      try { local = await ES.ensureCached(track); }
+      catch (e) { console.error('epidemic cache failed, falling back to Mixkit', e.code || e.message); local = MUSIC.fileFor(MUSIC.DEFAULT); track = MUSIC.DEFAULT; }
+    }
+    if (!local) throw new Error('music file missing for track ' + track);
     const key = MUSIC.storageKey(track); // shared library object; presigned https GET for Shotstack
-    if (!(await st.exists(key))) await st.putFile(key, local, 'audio/mp4');
+    if (!(await st.exists(key))) await st.putFile(key, local, path.extname(local) === '.mp3' ? 'audio/mpeg' : 'audio/mp4');
     return mediaUrl(key);
   }
   async function renderWithFfmpeg(p) {
@@ -188,11 +199,19 @@ module.exports = ({ app, llm, parseJSON, run, probe, cfg, TRACKS, D, id, wrap })
     const acc = path.join(dir, 'acc.mp4'); await run('ffmpeg', ['-y', '-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', acc]);
     tmp.forEach(f => fs.unlinkSync(f)); const accDur = (await probe(acc)).duration || t;
     const args = ['-y', '-threads', '1', '-i', acc], fc = [], last = '[0:v]tpad=stop_mode=clone:stop_duration=1[vp];[vp]';
-    const music = p.musicOn !== false && e.track !== 'none' ? MUSIC.fileFor(e.track) : null; // no-music export: silent bed, same timing
+    let music = p.musicOn !== false && e.track !== 'none' ? MUSIC.fileFor(e.track) : null; // no-music export: silent bed, same timing
+    if (!music && p.musicOn !== false && e.track && e.track !== 'none' && MUSIC.source() === 'epidemic') {
+      try { music = await ES.ensureCached(e.track); } catch (err) { console.error('epidemic file missing, Mixkit fallback', err.code || err.message); music = MUSIC.fileFor(MUSIC.DEFAULT); }
+    }
     const total = t, ass = path.join(dir, 'cap.ass');
     const lines = P.cleanSegments(e.overlays || [], total, 'text');
-    fs.writeFileSync(ass, P.buildAss({ lines, salon: p.profile.salon || '', duration: total, tone: String(p.inputs.mood).toLowerCase() }));
-    fc.push(`${last}subtitles='${S.ffEsc(ass)}':fontsdir=/usr/share/fonts/truetype/dejavu,format=yuv420p[vout]`);
+    const captionsOn = p.captionsOn === true;
+    const font = PRE.findFont(p.inputs.mood, p.profile?.language);
+    const grade = PRE.gradeFilter(p.inputs.mood);
+    fs.writeFileSync(ass, P.buildAss({ lines, salon: p.profile.salon || '', duration: total, tone: String(p.inputs.mood).toLowerCase(), captionsOn, language: p.profile?.language }));
+    const fontsdir = font.fontsdir || '/usr/share/fonts/truetype/dejavu';
+    const gradeVf = grade?.ffmpeg ? grade.ffmpeg + ',' : '';
+    fc.push(`${last}${gradeVf}subtitles='${S.ffEsc(ass)}':fontsdir=${S.ffEsc(fontsdir)},format=yuv420p[vout]`);
     const ai = 1;
     if (music) { args.push('-ss', String(e.music_start_s || 0), '-i', music); fc.push(`[${ai}:a]apad,atrim=0:${total.toFixed(3)},afade=t=out:st=${Math.max(0, total - 1).toFixed(3)}:d=1[aout]`); }
     else { args.push('-f', 'lavfi', '-t', total.toFixed(3), '-i', 'anullsrc=r=44100:cl=stereo'); fc.push(`[${ai}:a]anull[aout]`); }
@@ -227,7 +246,7 @@ module.exports = ({ app, llm, parseJSON, run, probe, cfg, TRACKS, D, id, wrap })
       musicUrl = await mediaUrl(key); musicBed = { key, start_s: ms, length_s: len, format: 'wav', note: 'pre-cut, played from 0' };
     }
     const crops = Object.fromEntries((p.qc?.clips || []).filter(q => q.crop).map(q => [q.shot_id, q.crop]));
-    const { edit: payload, meta } = SS.buildEditPayload({ edit: { ...e, music_start_s: 0 }, clips: p.clips, clipUrls, musicUrl, profile: p.profile || {}, crops });
+    const { edit: payload, meta } = SS.buildEditPayload({ edit: { ...e, music_start_s: 0, mood: p.inputs?.mood, captionsOn: p.captionsOn === true }, clips: p.clips, clipUrls, musicUrl, profile: p.profile || {}, crops, captionsOn: p.captionsOn === true, mood: p.inputs?.mood, language: p.profile?.language });
     const client = SS.createClient();
     // Resume polling an in-flight Shotstack job instead of re-submitting (avoids duplicate renders).
     let renderId = p.render?.provider === 'shotstack' && p.render?.status && p.render.status !== 'done' && p.render.status !== 'failed'
@@ -313,6 +332,7 @@ module.exports = ({ app, llm, parseJSON, run, probe, cfg, TRACKS, D, id, wrap })
   app.post('/api/projects/:id/edit', job('edit', async q => {
     const p = await load(q.params.id);
     if (!p.gaps?.ready && !q.body.force) throw new Error('Fix the gap report first (missing/reshoot shots), or continue anyway');
+    if (typeof q.body.captionsOn === 'boolean') p.captionsOn = q.body.captionsOn;
     const ctx = { shots: p.plan.shots, clips: p.clips, qc: p.qc, mood: p.inputs.mood, music: p.inputs.music, style: p.inputs.style };
     if (live()) {
       const raw = parseJSON(await llm({ system: 'You are a short-form video editor. Reply with JSON only.', effort: 'low', text: S.editPrompt(ctx) }) /* low effort: ~30s instead of ~140s; the server clamps the plan anyway */);
@@ -326,7 +346,7 @@ module.exports = ({ app, llm, parseJSON, run, probe, cfg, TRACKS, D, id, wrap })
     let copy;
     if (!look.has_haircut) copy = { error: 'no_haircut' };
     else if (live()) {
-      const text = P.copyPrompt({ look, tone: p.inputs.mood, profile: prof, duration: p.edit.total });
+      const text = P.copyPrompt({ look, tone: p.inputs.mood, profile: prof, duration: p.edit.total, style: p.inputs.style });
       // frame-based captioning: 1-2 small keyframes per clip from the final timeline; text-only fallback on any failure
       let images = [], frameMap = [], visionErr = null;
       try {
@@ -337,16 +357,18 @@ module.exports = ({ app, llm, parseJSON, run, probe, cfg, TRACKS, D, id, wrap })
         }
       } catch (e) { visionErr = 'frames: ' + e.message; images = []; }
       if (images.length) {
-        try { copy = P.cleanCopy(parseJSON(await llm({ system: P.copySystem, images, detail: 'low', effort: 'low', timeoutMs: +process.env.VISION_TIMEOUT_MS || 180000, retry: false, text: text + P.visionCaptionAddendum(frameMap) })), p.edit.total); if (copy.error) throw new Error(copy.error); copy.mode = 'vision'; }
+        try { copy = P.cleanCopy(parseJSON(await llm({ system: P.copySystem, images, detail: 'low', effort: 'low', timeoutMs: +process.env.VISION_TIMEOUT_MS || 180000, retry: false, text: text + P.visionCaptionAddendum(frameMap) })), p.edit.total, { mood: p.inputs.mood, profile: prof, style: p.inputs.style }); if (copy.error) throw new Error(copy.error); copy.mode = 'vision'; }
         catch (e) { visionErr = 'vision: ' + String(e.message).slice(0, 200); copy = null; }
       }
-      if (!copy || copy.error === undefined && !copy.script?.length) { copy = P.cleanCopy(parseJSON(await llm({ system: P.copySystem, text })), p.edit.total); copy.mode = 'text'; }
+      if (!copy || copy.error === undefined && !copy.script?.length) { copy = P.cleanCopy(parseJSON(await llm({ system: P.copySystem, text })), p.edit.total, { mood: p.inputs.mood, profile: prof, style: p.inputs.style }); copy.mode = 'text'; }
       copy.frames = { count: images.length, per_clip: frameMap.map(c => ({ clip: c.clip, shot_id: c.shot_id, on: [c.start_s, c.end_s], src_s: c.frames.map(f => f.src_s) })), ...(visionErr ? { fallback: visionErr } : {}) };
     }
-    else copy = P.cleanCopy(P.mockCopy({ ...look, cut: 'Fresh cut', color: 'Signature color', tags: [] }, String(p.inputs.mood).toLowerCase(), prof, p.edit.total), p.edit.total);
+    else copy = P.cleanCopy(P.mockCopy({ ...look, cut: 'Fresh cut', color: 'Signature color', tags: [] }, String(p.inputs.mood).toLowerCase(), prof, p.edit.total), p.edit.total, { mood: p.inputs.mood, profile: prof, style: p.inputs.style });
     if (copy.error) { p.status = 'needs_reshoot'; await save(p); throw new Error('no_haircut'); }
     // time each line to the clip actually on screen (writer gives line.clip; fallback max overlap)
     p.edit.overlays = S.alignOverlays(copy.script, p.edit); p.edit.overlays_source = copy.script.map(({ text, start_s, end_s, clip }) => ({ text, start_s, end_s, clip }));
+    { const dropAt = p.edit.reveal_cut_s != null ? p.edit.reveal_cut_s : (p.edit.timeline || []).slice(-1)[0]?.start_s;
+      if (dropAt != null && p.edit.overlays[0] && p.edit.overlays[0].end_s > dropAt) p.edit.overlays[0].end_s = Math.max(p.edit.overlays[0].start_s + 0.8, dropAt); }
     { const sf = S.fixSpeedClaims(p.edit.overlays, p.edit); p.edit.overlays = sf.lines; p.edit.speed_fixes = sf.fixes; } // captions match real clip speed
     p.edit.overlay_check = S.validateOverlays(p.edit.overlays, p.edit); p.edit.caption_mode = copy.mode || (live() ? 'text' : 'demo'); if (copy.frames) p.edit.caption_frames = copy.frames; p.copy = { caption: copy.caption, hashtags: copy.hashtags };
     delete p.renderVariants; await renderProject(p, { music: q.body.music }); p.status = 'review'; if (override) p.edit.qc_overridden = true;
@@ -357,6 +379,7 @@ module.exports = ({ app, llm, parseJSON, run, probe, cfg, TRACKS, D, id, wrap })
     if (Array.isArray(q.body.overlays)) p.edit.overlays = P.cleanSegments(q.body.overlays.map(o => ({ ...o, text: P.noEmoji(o.text) })), p.edit.total, 'text');
     if (q.body.caption != null) p.copy.caption = String(q.body.caption).slice(0, 2200);
     if (q.body.hashtags) p.copy.hashtags = P.cleanCopy({ script: [], hashtags: q.body.hashtags }, 1).hashtags;
+    if (typeof q.body.captionsOn === 'boolean') p.captionsOn = q.body.captionsOn;
     await renderProject(p, { music: typeof q.body.music === 'boolean' ? q.body.music : undefined }); await save(p);
   }));
   // 6. export (consent required)

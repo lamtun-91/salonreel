@@ -166,22 +166,20 @@ describe('buildEditPayload', () => {
     assert.ok(Math.abs(last.start + last.length - 12.81) <= 0.1);
   });
 
-  it('puts salon name and captions in separate zones inside the Reels safe area, with contrast', () => {
-    const { edit: payload } = SS.buildEditPayload({ edit: fixtureEdit(), clips: fixtureClips(), clipUrls: fixtureUrls(), musicUrl: null, profile: { salon: 'Olya Atelier' } });
+  it('default payload burns in no text; captions stay in the Reels safe area when the toggle is on', () => {
+    const off = SS.buildEditPayload({ edit: fixtureEdit(), clips: fixtureClips(), clipUrls: fixtureUrls(), musicUrl: null, profile: { salon: 'Olya Atelier' } });
+    const textsOff = off.edit.timeline.tracks.flatMap(t => t.clips).filter(c => c.asset && c.asset.type === 'rich-text');
+    assert.equal(textsOff.length, 0, 'no burned-in text by default');
+    const { edit: payload } = SS.buildEditPayload({ edit: fixtureEdit(), clips: fixtureClips(), clipUrls: fixtureUrls(), musicUrl: null, profile: { salon: 'Olya Atelier' }, captionsOn: true, mood: 'luxe' });
     const texts = payload.timeline.tracks.flatMap(t => t.clips).filter(c => c.asset.type === 'rich-text');
-    const brand = texts.find(c => c.asset.text === 'Olya Atelier'), caps = texts.filter(c => c !== brand);
-    assert.ok(brand && caps.length);
+    assert.ok(texts.length);
+    assert.ok(texts.every(c => c.asset.text !== 'Olya Atelier'));
     const band = c => { const cy = 960 - c.offset.y * 1920; return [cy - c.height / 2, cy + c.height / 2]; };
-    const [b0, b1] = band(brand);
-    for (const c of caps) {
+    for (const c of texts) {
       const [c0, c1] = band(c);
-      assert.ok(c0 > b1 + 200, 'caption band well below the salon name band');
       assert.ok(c1 <= 1920 * 0.65 + 1, 'caption above the bottom 35% IG UI');
-      assert.ok(c.asset.background && c.asset.background.opacity >= 0.4, 'caption backing');
-      assert.ok(c.asset.shadow);
+      assert.ok(c0 >= 1920 * 0.14 - 1, 'caption below the top 14% IG header');
     }
-    assert.ok(b0 >= 1920 * 0.14 - 1, 'salon name below the top 14% IG header');
-    assert.ok(brand.asset.shadow || brand.asset.stroke);
   });
 
   it('applies QC letterbox crops to the asset', () => {

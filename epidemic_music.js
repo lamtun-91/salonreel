@@ -1,6 +1,6 @@
 'use strict';
 // Maps Epidemic Sound search/beats/highlights into SalonReel's music shape: bpm, drop_s, duration_s, beat timestamps.
-// Gated by MUSIC_SOURCE=epidemic (default mixkit). Prototype only; production stays on Mixkit.
+// Gated by MUSIC_SOURCE=epidemic (default mixkit). Mixkit is the fallback if Epidemic errors.
 const fs = require('fs'), path = require('path');
 const C = require('./epidemic_client');
 
@@ -217,7 +217,14 @@ function toTrack(raw, extras = {}) {
 
 function trackById(id, env = process.env) {
   const cat = loadCatalog(env);
-  return (cat.tracks || []).find(t => t.id === id) || null;
+  const hit = (cat.tracks || []).find(t => t.id === id);
+  if (hit) return hit;
+  const sl = (loadShortlists().shortlists || {});
+  for (const [mood, obj] of Object.entries(sl)) {
+    const t = (obj.tracks || []).find(x => x.id === id);
+    if (t) return toTrack({ id: t.id, title: t.title, bpm: t.bpm, length: t.duration_s, mainArtists: t.artist ? [t.artist] : [], hasVocals: t.hasVocals, moods: t.moods }, { env, drop_s: t.drop_s, mood, moodLabel: mood[0].toUpperCase() + mood.slice(1) });
+  }
+  return null;
 }
 function has(id, env = process.env) { return !!trackById(id, env); }
 function upsert(track, env = process.env) {
@@ -246,7 +253,81 @@ async function enrich(raw, { env = process.env, fetchImpl, preferDuration = 18 }
   return t;
 }
 
+
+const SHORTLISTS_FILE = path.join(__dirname, 'epidemic_shortlists.json');
+function loadShortlists() {
+  try { return JSON.parse(fs.readFileSync(SHORTLISTS_FILE, 'utf8')); } catch { return { shortlists: {} }; }
+}
+function listPickerTracks(env = process.env) {
+  const sl = loadShortlists().shortlists || {};
+  const byId = {};
+  for (const [mood, obj] of Object.entries(sl)) {
+    for (const t of (obj.tracks || [])) {
+      const rec = byId[t.id] || { id: t.id, label: t.title, name: t.title, artist: t.artist, bpm: t.bpm, drop_s: t.drop_s ?? null, duration_s: t.duration_s, moods: [], mood: mood, moodLabel: mood[0].toUpperCase() + mood.slice(1), source: 'epidemic', pin: !!t.pin };
+      if (!rec.moods.includes(mood)) rec.moods.push(mood);
+      if (t.pin) rec.pin = true;
+      byId[t.id] = rec;
+    }
+  }
+  // Prefer catalog records when we have enriched drop_s / beats.
+  const cat = loadCatalog(env);
+  for (const t of (cat.tracks || [])) {
+    if (byId[t.id]) {
+      byId[t.id] = { ...byId[t.id], ...t, moods: byId[t.id].moods, name: t.name || t.title || byId[t.id].name, label: t.label || t.title || byId[t.id].label, drop_s: t.drop_s ?? byId[t.id].drop_s };
+    }
+  }
+  return Object.values(byId);
+}
+function shortlistRaw(id) {
+  const sl = loadShortlists().shortlists || {};
+  for (const obj of Object.values(sl)) {
+    const t = (obj.tracks || []).find(x => x.id === id);
+    if (t) return t;
+  }
+  return null;
+}
+function r2Key(id) { return 'projects/library/music/epidemic/' + id + '.mp3'; }
+function r2LedgerKey() { return 'projects/library/music/epidemic/ledger.json'; }
+
+// Resolve a cached mp3: local file, then R2 (projects/library/music/epidemic/{id}.mp3), then download once (never re-download).
+// Throws EpidemicError download_cap when the count would reach DOWNLOAD_HARD_MAX (~19, stop before 20).
+async function ensureCached(trackId, { env = process.env, fetchImpl, storage } = {}) {
+  const id = String(trackId || '');
+  if (!id || id === 'none') return null;
+  const dest = path.join(cacheDir(env), id + '.mp3');
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  if (fs.existsSync(dest) && fs.statSync(dest).size > 1000) return dest;
+  const st = storage || require('./storage');
+  const key = r2Key(id);
+  try {
+    if (await st.exists(key)) {
+      await st.getFile(key, dest);
+      if (fs.existsSync(dest) && fs.statSync(dest).size > 1000) return dest;
+    }
+  } catch (e) { /* R2 optional */ }
+  if (!C.canDownload(1, env)) throw new C.EpidemicError(`Epidemic download cap reached (${C.DOWNLOAD_HARD_MAX} hard max; stop before ~20)`, { code: 'download_cap', status: 429 });
+  await C.downloadToFile(id, dest, { env, fetchImpl });
+  try { await st.putFile(key, dest, 'audio/mpeg'); } catch {}
+  try {
+    const led = C.readLedger(env);
+    if (st.R2 || (await st.exists(r2LedgerKey()).catch(() => false))) await st.putJSON(r2LedgerKey(), led);
+  } catch {}
+  return dest;
+}
+
+async function syncLedgerFromR2(env = process.env, storage) {
+  const st = storage || require('./storage');
+  try {
+    if (!(await st.exists(r2LedgerKey()))) return C.readLedger(env);
+    const remote = await st.getJSON(r2LedgerKey());
+    const local = C.readLedger(env);
+    if ((remote.count || 0) >= (local.count || 0)) C.writeLedger(remote, env);
+    return C.readLedger(env);
+  } catch { return C.readLedger(env); }
+}
+
 module.exports = {
   catalogPath, cacheDir, loadCatalog, saveCatalog, trackById, has, upsert,
-  artistsOf, moodsOf, genresOf, pickHighlight, parseBeats, beatsSeconds, downbeatsOf, highlightDrop, energyDrop, dropFrom, stftBands, toTrack, enrich
+  artistsOf, moodsOf, genresOf, pickHighlight, parseBeats, beatsSeconds, downbeatsOf, highlightDrop, energyDrop, dropFrom, stftBands, toTrack, enrich,
+  loadShortlists, listPickerTracks, shortlistRaw, ensureCached, syncLedgerFromR2, r2Key
 };

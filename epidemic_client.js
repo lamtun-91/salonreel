@@ -6,8 +6,8 @@ const fs = require('fs'), path = require('path'), { URLSearchParams } = require(
 
 const BASE = 'https://api.epidemicsound.com';
 const DEFAULT_TIMEOUT_MS = 20000;
-const DOWNLOAD_TARGET = 6;
-const DOWNLOAD_HARD_MAX = 10;
+const DOWNLOAD_TARGET = 15;
+const DOWNLOAD_HARD_MAX = 19; // stop before ~20 of the free-tier ~25/month
 const DEFAULT_LEDGER = path.join(__dirname, 'data', 'epidemic', 'download_ledger.json');
 
 function key(env = process.env) { return String(env.EPIDEMIC_API_KEY || '').trim(); }

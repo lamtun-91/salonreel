@@ -1,6 +1,8 @@
 // SalonReel AI pipeline helpers: prompts, mocks, validation, captions
 const fs = require('fs'), path = require('path');
 const SCRIPT_PROMPT_FILE = path.join(__dirname, 'prompts', 'script_prompt.txt');
+const SPEC = require('./hair_reveal_spec');
+const PRE = require('./render_presets');
 const scriptPrompt = () => fs.readFileSync(SCRIPT_PROMPT_FILE, 'utf8').trim();
 const MIN_CONF = 0.4;
 const EMOJI = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{1F1E6}-\u{1F1FF}\uFE0F\u200D\u20E3]/gu;
@@ -31,16 +33,19 @@ function cleanLook(look, duration) {
 
 // ---- copy ----
 const copySystem = 'You write Instagram Reels copy for hair salons. Reply with JSON only.';
-function cityTag(c) {
+function cityTag(c, language) {
   c = String(c || '').trim(); if (!c) return 'none provided';
-  return c.startsWith('#') ? c : '#' + c.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{N}]/gu, '') + 'Hair';
+  const suffix = SPEC.hairSuffix(language);
+  return c.startsWith('#') ? c : '#' + c.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{N}]/gu, '') + suffix;
 }
-function copyPrompt({ look, tone, profile, duration }) {
+function copyPrompt({ look, tone, profile, duration, style }) {
   const p = profile || {}, d = duration.toFixed(1), none = v => String(v || '').trim() || 'none provided';
   const vars = {
     salon_name: none(p.salon), tone: String(tone || 'luxe').toLowerCase(), brand_notes: none(p.brandNotes),
-    stylist_name: none(p.stylist), services: none(p.services), booking_cta: String(p.booking || '').trim() || 'Book via link in bio',
-    city_tag: cityTag(p.city), language: String(p.language || '').trim() || 'English',
+    stylist_name: none(p.stylist), stylist_handle: SPEC.normalizeHandle(p.stylist_handle || p.handle),
+    services: none(p.services), style: style || p.style || 'Transformation',
+    booking_cta: SPEC.bookingText(p),
+    city_tag: cityTag(p.city, p.language), language: String(p.language || '').trim() || 'English',
     clip_breakdown: JSON.stringify((look.clip_breakdown || []).map(({ clip, start_s, end_s, what_is_visible, speed, playback }) => ({ ...(clip ? { clip } : {}), start_s, end_s, ...(speed ? { speed, playback } : {}), what_is_visible }))),
   };
   const filled = scriptPrompt().replace(/\{(\w+)\}/g, (m, k) => k in vars ? vars[k] : m);
@@ -48,7 +53,7 @@ function copyPrompt({ look, tone, profile, duration }) {
 
 ADDITIONAL RULES
 - Clip duration: ${d}s. Every script line's start_s and end_s must be within 0..${d}, in order, non-overlapping, each at least 1.0s long.
-- Script lines: no emoji (emoji in the caption only as the voice allows).
+- Script lines: no emoji. Instagram caption emoji: Fun may use up to 3; Luxe and Minimal use none.
 - If the clip breakdown shows no finished haircut, return exactly {"error":"no_haircut"}.${(look.clip_breakdown || []).some(c => c.clip) ? `
 - The clip breakdown is the final edit, one entry per clip in on-screen order. Give every script line a "clip" number (the clip it appears over) and describe only what that clip shows; the server times each line to its clip. Use clips in order; the CTA line goes on the last clip.` : ''}
 - Each clip's "speed"/"playback" is how it really plays in the edit. Never claim a speed it doesn't have: no "slow"/"slow-mo" over a sped-up clip (above 1x), no "fast"/"quick" over a slow-motion clip (below 1x), and no "slow-mo" over a normal-speed clip.
@@ -64,12 +69,25 @@ function cleanSegments(segs, duration, key) {
     });
   return out;
 }
-function cleanCopy(c, duration) {
+function cleanCopy(c, duration, opts = {}) {
   if (c && c.error) return { error: String(c.error) };
+  const mood = String(opts.mood || opts.tone || 'luxe').toLowerCase();
+  const profile = opts.profile || {};
   const script = cleanSegments((c.script || []).map(l => typeof l === 'string' ? { text: l } : l).map(l => ({ ...l, text: noEmoji(l.text) })), duration, 'text');
-  const hashtags = [...new Set((Array.isArray(c.hashtags) ? c.hashtags : String(c.hashtags || '').split(/\s+/))
-    .map(h => '#' + String(h).replace(/^#+/, '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{N}_]/gu, '')).filter(h => h.length > 1))].slice(0, 30);
-  return { script, caption: String(c.caption || '').slice(0, 2000), hashtags };
+  const extra = SPEC.serviceTags(profile.services, profile.city, profile.language);
+  let hashtags = [...new Set((Array.isArray(c.hashtags) ? c.hashtags : String(c.hashtags || '').split(/\s+/))
+    .map(h => '#' + String(h).replace(/^#+/, '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{N}_]/gu, '')).filter(h => h.length > 1).concat(extra))];
+  if (hashtags.length > 15) hashtags = hashtags.slice(0, 15);
+  let caption = String(c.caption || '').slice(0, 2000);
+  if (mood === 'fun') caption = SPEC.capEmoji(caption, 3);
+  else caption = noEmoji(caption);
+  const handle = SPEC.normalizeHandle(profile.stylist_handle || profile.handle);
+  const book = SPEC.bookingText(profile);
+  if (handle && caption && !caption.includes(handle)) {
+    if (book && caption.includes(book)) caption = caption.replace(book, handle + '\n' + book);
+    else caption = caption.trim() + '\n' + handle + (book ? '\n' + book : '');
+  }
+  return { script, caption, hashtags };
 }
 function autoTime(texts, duration) {
   const n = texts.length || 1, per = duration / n;
@@ -96,7 +114,7 @@ function mockCopy(look, tone, p, duration) {
     luxe: { s: [`A ${cut.toLowerCase()}${by}`, `${color}, hand-finished`, `Crafted with ${t[0].toLowerCase()}`, book],
       caption: `Quiet luxury, in motion. This ${cut.toLowerCase()} with ${color.toLowerCase()}${by} was shaped with ${t[0].toLowerCase()}. ${p.brandNotes ? p.brandNotes + ' ' : ''}\n\n${salon}${city}. ${book}.` },
     fun: { s: ['POV: your hair just got a glow-up', `${cut} energy`, `${color}, obsessed`, book],
-      caption: `Okay but LOOK at this ${cut.toLowerCase()} 😍🔥 ${color} + ${t[0].toLowerCase()}${by} = main character vibes. Who's next?? 🙋‍♀️\n\n${salon}${city} — ${book}! 💖` },
+      caption: `Okay but LOOK at this ${cut.toLowerCase()} ✨ ${color} + ${t[0].toLowerCase()}${by}. Who's next?\n\n${salon}${city} — ${book}` },
     minimal: { s: [cut, color, t.slice(0, 2).join(' · '), salon], caption: `${cut}. ${color}.${by ? '\nStylist: ' + p.stylist + '.' : ''}\n${t.join(' / ')}.\n\n${salon}${city}. ${book}.` },
   }[tone] || {};
   return { script: autoTime(T.s, duration), caption: T.caption, hashtags: [salon, cut, color, p.city || 'SalonLife', 'HairTransformation', 'HairReels'] };
@@ -104,18 +122,48 @@ function mockCopy(look, tone, p, duration) {
 
 // ---- ASS captions with explicit timings ----
 // Screen zones (1080x1920), kept inside the Instagram Reels safe area (top ~14% and bottom ~35% are covered by app UI,
-// right ~120px by the action buttons). Salon name sits in a top band; captions in a separate lower band with a backing box.
-const BRAND_ZONE = { topY: 285, size: 46 };            // brand text top edge at y=285
+// right ~120px by the action buttons). Captions sit in the lower band when captionsOn is true. The salon name and booking
+// line are never burned in.
+const BRAND_ZONE = { topY: 285, size: 46 };            // kept for layout math; not rendered
 const CAPTION_ZONE = { bottomY: 1230, size: 66, marginL: 90, marginR: 160 }; // caption box bottom edge at y=1230
 const assEsc = s => noEmoji(s).replace(/[{}\\]/g, '').replace(/\n/g, ' ');
 const ts = s => { const h = s / 3600 | 0, m = (s % 3600) / 60 | 0, sec = (s % 60).toFixed(2).padStart(5, '0'); return `${h}:${String(m).padStart(2, '0')}:${sec}`; };
-function buildAss({ lines, salon, duration, tone }) {
-  const font = tone === 'luxe' ? 'DejaVu Serif' : 'DejaVu Sans';
+function buildAss({ lines, salon, duration, tone, captionsOn = false, language, burnBrand = false, classic = false } = {}) {
+  const ZB = BRAND_ZONE, ZC = CAPTION_ZONE;
+  let capStyle, brandStyle;
+  if (classic) {
+    const font = tone === 'luxe' ? 'DejaVu Serif' : 'DejaVu Sans';
+    capStyle = `Style: Cap,${font},${ZC.size},&H00FFFFFF,&H00FFFFFF,&H50000000,&H50000000,1,${tone === 'luxe' ? 1 : 0},0,0,100,100,0,0,3,14,0,2,${ZC.marginL},${ZC.marginR},${1920 - ZC.bottomY},1`;
+    brandStyle = `Style: Brand,DejaVu Sans,${ZB.size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H78000000,1,0,0,0,100,100,4,0,1,3,3,8,90,90,${ZB.topY},1`;
+  } else {
+    const pre = PRE.preset(tone);
+    const found = PRE.findFont(tone, language);
+    const font = found.family;
+    const primary = PRE.assColor(pre.color);
+    const back = pre.background ? PRE.assColor(pre.background, '00') : '&H50000000';
+    const outline = pre.background ? PRE.assColor(pre.background, '00') : '&H50000000';
+    const borderStyle = pre.background ? 3 : 1;
+    const outlineW = pre.background ? 10 : (pre.shadow ? 3 : 2);
+    const shadow = pre.shadow ? 3 : 0;
+    const italic = pre.italic ? 1 : 0;
+    capStyle = `Style: Cap,${font},${ZC.size},${primary},${primary},${outline},${back},1,${italic},0,0,100,100,0,0,${borderStyle},${outlineW},${shadow},2,${ZC.marginL},${ZC.marginR},${1920 - ZC.bottomY},1`;
+    brandStyle = `Style: Brand,DejaVu Sans,${ZB.size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H78000000,1,0,0,0,100,100,4,0,1,3,3,8,90,90,${ZB.topY},1`;
+  }
   let out = `[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\nWrapStyle: 0\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Cap,${font},${CAPTION_ZONE.size},&H00FFFFFF,&H00FFFFFF,&H50000000,&H50000000,1,${tone === 'luxe' ? 1 : 0},0,0,100,100,0,0,3,14,0,2,${CAPTION_ZONE.marginL},${CAPTION_ZONE.marginR},${1920 - CAPTION_ZONE.bottomY},1
-Style: Brand,DejaVu Sans,${BRAND_ZONE.size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H78000000,1,0,0,0,100,100,4,0,1,3,3,8,90,90,${BRAND_ZONE.topY},1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n`;
-  out += `Dialogue: 0,${ts(0)},${ts(duration)},Brand,,0,0,0,,${assEsc(salon)}\n`;
-  for (const l of lines) out += `Dialogue: 1,${ts(l.start_s)},${ts(l.end_s)},Cap,,0,0,0,,{\\fad(250,250)}${assEsc(l.text)}\n`;
+${capStyle}
+${brandStyle}\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n`;
+  // Hair Reveal never burns in the salon name or booking line. Twin may pass burnBrand to keep its existing wrapper.
+  if (burnBrand && salon) out += `Dialogue: 0,${ts(0)},${ts(duration)},Brand,,0,0,0,,${assEsc(salon)}\n`;
+  if (captionsOn) {
+    const pre = classic ? { animation: 'fade' } : PRE.preset(tone);
+    const fade = pre.animation === 'fade' ? '{\\fad(400,400)}' : (pre.animation === 'pop' ? '{\\fad(80,80)}' : (classic ? '{\\fad(250,250)}' : ''));
+    const fadeTag = classic ? '{\\fad(250,250)}' : fade;
+    for (const l of lines || []) {
+      const text = assEsc(l.text);
+      if (!text) continue;
+      out += `Dialogue: 1,${ts(l.start_s)},${ts(l.end_s)},Cap,,0,0,0,,${fadeTag}${text}\n`;
+    }
+  }
   return out;
 }
 // Vision context for caption writing: keyframes from the final edit, in on-screen order.
@@ -131,4 +179,4 @@ ${lines.join('\n')}
 - Be specific and punchy, like a stylist talking: "Soft balayage, lit from within" beats "Posed in the salon." Never just describe the camera or the pose.
 - If the images and the clip breakdown disagree, trust the images.`;
 }
-module.exports = { visionCaptionAddendum, BRAND_ZONE, CAPTION_ZONE, visionSystem, visionPrompt, cleanLook, copySystem, copyPrompt, cleanCopy, cleanSegments, autoTime, mockLook, mockCopy, buildAss, noEmoji };
+module.exports = { visionCaptionAddendum, BRAND_ZONE, CAPTION_ZONE, visionSystem, visionPrompt, cleanLook, copySystem, copyPrompt, cleanCopy, cleanSegments, autoTime, mockLook, mockCopy, buildAss, noEmoji, cityTag };

@@ -1,0 +1,773 @@
+{
+  "version": 2,
+  "source": "epidemic-shortlists-v2",
+  "notes": "Metadata only; audio is cached separately and never committed.",
+  "shortlists": {
+    "luxe": {
+      "spec": {
+        "label": "Luxe",
+        "bpm": [
+          80,
+          100
+        ],
+        "brief": "soft house / R&B / lounge, elegant, ~80-100 bpm"
+      },
+      "tracks": [
+        {
+          "id": "ca634078-c15b-3e2f-b806-6931bc1c394d",
+          "title": "Before Chill",
+          "artist": "Yomoti",
+          "bpm": 85,
+          "duration_s": 129,
+          "drop_s": 14.14,
+          "genres": [
+            "beats",
+            "lo-fi",
+            "lo-fi-hip-hop",
+            "smooth-jazz",
+            "alternative-rock",
+            "instrumental-hip-hop",
+            "jazz"
+          ],
+          "moods": [
+            "happy",
+            "laid-back"
+          ],
+          "hasVocals": false,
+          "salon_mood": "luxe",
+          "pin": true,
+          "why": "Reel pick. Smooth-jazz / lo-fi lounge at 85 bpm; happy, laid-back. Kept in Luxe only.",
+          "n_beats": 182,
+          "has_beats": true,
+          "has_highlights": true
+        },
+        {
+          "id": "208556fc-620b-42d0-a870-39ac98c5ad54",
+          "title": "After Hours",
+          "artist": "Phello",
+          "bpm": 95,
+          "duration_s": 186,
+          "drop_s": 19.46,
+          "genres": [
+            "lounge",
+            "soft-house",
+            "easy-listening",
+            "house"
+          ],
+          "moods": [
+            "elegant",
+            "laid-back"
+          ],
+          "hasVocals": false,
+          "salon_mood": "luxe",
+          "pin": false,
+          "why": "Lounge + soft-house + easy-listening; mood tags elegant and laid-back. Closest match to the Luxe brief.",
+          "n_beats": 294,
+          "has_beats": true,
+          "has_highlights": true
+        },
+        {
+          "id": "85593f0b-daff-4a5b-8c83-3b2b29b93e86",
+          "title": "Meet Me in There",
+          "artist": "RaFa Sessions",
+          "bpm": 99,
+          "duration_s": 240,
+          "drop_s": 22.44,
+          "genres": [
+            "chillout",
+            "downtempo",
+            "lounge",
+            "soft-house",
+            "electronic",
+            "easy-listening",
+            "house"
+          ],
+          "moods": [
+            "dreamy",
+            "laid-back"
+          ],
+          "hasVocals": false,
+          "salon_mood": "luxe",
+          "pin": false,
+          "why": "Lounge / soft-house / chillout / downtempo; dreamy and laid-back. Elegant salon bed.",
+          "n_beats": 382,
+          "has_beats": true,
+          "has_highlights": true
+        },
+        {
+          "id": "58d7eeac-0138-44f1-a2ae-85173a44cdb3",
+          "title": "Sepia Story",
+          "artist": "Rasmus Faber",
+          "bpm": 100,
+          "duration_s": 236,
+          "drop_s": 55.22,
+          "genres": [
+            "balearic-beat",
+            "chillout",
+            "lounge",
+            "soft-house",
+            "house",
+            "easy-listening"
+          ],
+          "moods": [
+            "hopeful",
+            "restless"
+          ],
+          "hasVocals": false,
+          "salon_mood": "luxe",
+          "pin": false,
+          "why": "Balearic lounge + soft-house + easy-listening at 100 bpm. Warm, upscale house-lounge.",
+          "n_beats": 389,
+          "has_beats": true,
+          "has_highlights": true
+        },
+        {
+          "id": "c6bcd486-e6e9-4cbb-8f79-187217eaae82",
+          "title": "take down (Instrumental Version)",
+          "artist": "Relyae",
+          "bpm": 85,
+          "duration_s": 184,
+          "drop_s": 28.24,
+          "genres": [
+            "contemporary-rb",
+            "neo-soul",
+            "rb",
+            "soul"
+          ],
+          "moods": [
+            "dreamy",
+            "laid-back"
+          ],
+          "hasVocals": false,
+          "salon_mood": "luxe",
+          "pin": false,
+          "why": "Contemporary R&B / neo-soul / soul instrumental; dreamy, laid-back. Covers the R&B side of Luxe.",
+          "n_beats": 261,
+          "has_beats": true,
+          "has_highlights": true
+        },
+        {
+          "id": "c7d9edbc-95f8-44e9-b4a5-060bebdd5de5",
+          "title": "Light It Up",
+          "artist": "Ryan James Carr",
+          "bpm": 84,
+          "duration_s": 161,
+          "drop_s": 14.28,
+          "genres": [
+            "contemporary-rb",
+            "soul",
+            "rb"
+          ],
+          "moods": [
+            "dreamy",
+            "happy"
+          ],
+          "hasVocals": false,
+          "salon_mood": "luxe",
+          "pin": false,
+          "why": "Contemporary R&B / soul at 84 bpm; dreamy and happy. Soft, vocal-free R&B groove.",
+          "n_beats": 226,
+          "has_beats": true,
+          "has_highlights": true
+        },
+        {
+          "id": "6b3b2305-54a6-43e2-be46-f5fcbc4c92c9",
+          "title": "Autumn Haze",
+          "artist": "West & Zander",
+          "bpm": 100,
+          "duration_s": 230,
+          "drop_s": 26.4,
+          "genres": [
+            "soft-house",
+            "house"
+          ],
+          "moods": [
+            "dreamy",
+            "relaxing"
+          ],
+          "hasVocals": false,
+          "salon_mood": "luxe",
+          "pin": false,
+          "why": "Soft-house; dreamy and relaxing. Clean, uncluttered elegant house.",
+          "n_beats": 386,
+          "has_beats": true,
+          "has_highlights": true
+        },
+        {
+          "id": "655535f3-6c6c-4805-ba39-831f3925f50c",
+          "title": "Daphne Blue",
+          "artist": "Giants' Nest",
+          "bpm": 90,
+          "duration_s": 214,
+          "drop_s": 26.68,
+          "genres": [
+            "soft-house",
+            "house"
+          ],
+          "moods": [
+            "dreamy",
+            "laid-back"
+          ],
+          "hasVocals": false,
+          "salon_mood": "luxe",
+          "pin": false,
+          "why": "Soft-house at 90 bpm; dreamy, laid-back. Mid-tempo lounge house without vacation/holiday tags.",
+          "n_beats": 323,
+          "has_beats": true,
+          "has_highlights": true
+        },
+        {
+          "id": "c45e2f58-b1b6-4116-9782-b48e7e372468",
+          "title": "Sunyashniki",
+          "artist": "Voodulce",
+          "bpm": 98,
+          "duration_s": 168,
+          "drop_s": 22.04,
+          "genres": [
+            "downtempo",
+            "soft-house",
+            "electronic",
+            "house"
+          ],
+          "moods": [
+            "elegant",
+            "laid-back"
+          ],
+          "hasVocals": false,
+          "salon_mood": "luxe",
+          "pin": false,
+          "why": "Downtempo soft-house; mood tags elegant and laid-back. Strong salon-luxe fit.",
+          "n_beats": 287,
+          "has_beats": true,
+          "has_highlights": true
+        },
+        {
+          "id": "12934074-003c-4515-af48-be70bbe12e75",
+          "title": "All Mine (Instrumental Version)",
+          "artist": "King Sis",
+          "bpm": 99,
+          "duration_s": 195,
+          "drop_s": 28.18,
+          "genres": [
+            "beats",
+            "contemporary-rb",
+            "rb"
+          ],
+          "moods": [
+            "hopeful",
+            "laid-back"
+          ],
+          "hasVocals": false,
+          "salon_mood": "luxe",
+          "pin": false,
+          "why": "Contemporary R&B instrumental; hopeful, laid-back. A third R&B color beside the neo-soul and soul picks.",
+          "n_beats": 322,
+          "has_beats": true,
+          "has_highlights": true
+        }
+      ]
+    },
+    "fun": {
+      "spec": {
+        "label": "Fun",
+        "bpm": [
+          110,
+          128
+        ],
+        "brief": "playful pop / dance, ~110-128 bpm"
+      },
+      "tracks": [
+        {
+          "id": "d962e139-ced7-43fb-a208-0739dde7a58f",
+          "title": "Mojito",
+          "artist": "AGST",
+          "bpm": 118,
+          "duration_s": 179,
+          "drop_s": 47.8,
+          "genres": [
+            "electronic",
+            "funky-house",
+            "nu-disco",
+            "house"
+          ],
+          "moods": [
+            "glamorous",
+            "happy"
+          ],
+          "hasVocals": false,
+          "salon_mood": "fun",
+          "pin": true,
+          "why": "Reel pick. Funky-house / nu-disco; glamorous and happy. Playful dance bed, Fun only.",
+          "n_beats": 358,
+          "has_beats": true,
+          "has_highlights": true
+        },
+        {
+          "id": "03e71f7f-ad6f-4845-9fbd-9fce110cfa5e",
+          "title": "STYLE",
+          "artist": "Ballpoint",
+          "bpm": 118,
+          "duration_s": 149,
+          "drop_s": 9.16,
+          "genres": [
+            "funktronica",
+            "nu-disco",
+            "electronic"
+          ],
+          "moods": [
+            "happy",
+            "laid-back"
+          ],
+          "hasVocals": false,
+          "salon_mood": "fun",
+          "pin": false,
+          "why": "Nu-disco / funktronica at 118 bpm; happy, laid-back. Stylish dance-pop energy.",
+          "n_beats": 294,
+          "has_beats": true,
+          "has_highlights": true
+        },
+        {
+          "id": "efeb7e66-136f-43ca-acde-1a938784dd64",
+          "title": "All Night Dance",
+          "artist": "P\u00d8W",
+          "bpm": 120,
+          "duration_s": 133,
+          "drop_s": 36.14,
+          "genres": [
+            "dance-pop",
+            "edm",
+            "k-pop",
+            "pop",
+            "electronic"
+          ],
+          "moods": [
+            "happy",
+            "laid-back"
+          ],
+          "hasVocals": false,
+          "salon_mood": "fun",
+          "pin": false,
+          "why": "Dance-pop at 120 bpm; happy, laid-back. Bright, salon-friendly pop-dance.",
+          "n_beats": 265,
+          "has_beats": true,
+          "has_highlights": true
+        },
+        {
+          "id": "395aba4b-e919-4288-93af-fb39d3bc5a04",
+          "title": "Electric Desire",
+          "artist": "Daniel Fridell",
+          "bpm": 115,
+          "duration_s": 226,
+          "drop_s": 13.56,
+          "genres": [
+            "dance",
+            "synth-funk",
+            "funk"
+          ],
+          "moods": [
+            "happy",
+            "quirky"
+          ],
+          "hasVocals": false,
+          "salon_mood": "fun",
+          "pin": false,
+          "why": "Dance / synth-funk; happy and quirky. Playful without kids or cartoon tags.",
+          "n_beats": 434,
+          "has_beats": true,
+          "has_highlights": true
+        },
+        {
+          "id": "f031ac3b-1858-424a-9890-a2ba10487daf",
+          "title": "Cheetah Print",
+          "artist": "Cushy",
+          "bpm": 121,
+          "duration_s": 146,
+          "drop_s": 15.86,
+          "genres": [
+            "synth-funk",
+            "funk"
+          ],
+          "moods": [
+            "euphoric",
+            "happy"
+          ],
+          "hasVocals": false,
+          "salon_mood": "fun",
+          "pin": false,
+          "why": "Synth-funk; euphoric and happy. Fashion-forward playful funk, still instrumental.",
+          "n_beats": 294,
+          "has_beats": true,
+          "has_highlights": true
+        },
+        {
+          "id": "c02e193d-c11e-4caf-a145-086befe195ee",
+          "title": "And Then You Came Along",
+          "artist": "Duckmaw",
+          "bpm": 122,
+          "duration_s": 214,
+          "drop_s": 44.76,
+          "genres": [
+            "dance",
+            "nostalgia",
+            "nu-disco",
+            "electronic"
+          ],
+          "moods": [
+            "happy",
+            "hopeful",
+            "restless"
+          ],
+          "hasVocals": false,
+          "salon_mood": "fun",
+          "pin": false,
+          "why": "Nu-disco / dance; happy, hopeful. Upbeat arrival energy without seasonal tags.",
+          "n_beats": 438,
+          "has_beats": true,
+          "has_highlights": true
+        },
+        {
+          "id": "0bae5210-b13e-429b-a3aa-401ae6a9df77",
+          "title": "We Come Alive (Instrumental Version)",
+          "artist": "waykap",
+          "bpm": 120,
+          "duration_s": 196,
+          "drop_s": 37,
+          "genres": [
+            "dance",
+            "dance-pop",
+            "pop"
+          ],
+          "moods": [
+            "euphoric",
+            "happy"
+          ],
+          "hasVocals": false,
+          "salon_mood": "fun",
+          "pin": false,
+          "why": "Dance-pop; euphoric and happy. Clean feel-good pop for a reveal close.",
+          "n_beats": 394,
+          "has_beats": true,
+          "has_highlights": true
+        },
+        {
+          "id": "d33056ae-0872-44a4-913a-54cba44778d9",
+          "title": "Watch Me Take That Crown (Instrumental Version)",
+          "artist": "Lukas Got Lucky",
+          "bpm": 115,
+          "duration_s": 161,
+          "drop_s": 17.36,
+          "genres": [
+            "funk",
+            "nu-disco",
+            "electronic"
+          ],
+          "moods": [
+            "eccentric",
+            "happy"
+          ],
+          "hasVocals": false,
+          "salon_mood": "fun",
+          "pin": false,
+          "why": "Funk / nu-disco; eccentric and happy. Confident, playful \u201ccrown\u201d energy that still reads salon-appropriate.",
+          "n_beats": 307,
+          "has_beats": true,
+          "has_highlights": true
+        },
+        {
+          "id": "e7c8784e-17b8-4217-8c5e-ccc207455559",
+          "title": "Dance Like Nobody\u2019s Watching (Instrumental Version)",
+          "artist": "Siine",
+          "bpm": 128,
+          "duration_s": 245,
+          "drop_s": 16.48,
+          "genres": [
+            "dance-pop",
+            "pop"
+          ],
+          "moods": [
+            "happy",
+            "restless"
+          ],
+          "hasVocals": false,
+          "salon_mood": "fun",
+          "pin": false,
+          "why": "Dance-pop at 128 bpm; happy, restless. On-brief playful pop hook.",
+          "n_beats": 500,
+          "has_beats": true,
+          "has_highlights": true
+        },
+        {
+          "id": "356bead4-5fa1-4596-9375-006336622183",
+          "title": "Breeze",
+          "artist": "Basixx",
+          "bpm": 118,
+          "duration_s": 180,
+          "drop_s": 14.24,
+          "genres": [
+            "disco"
+          ],
+          "moods": [
+            "happy",
+            "laid-back"
+          ],
+          "hasVocals": false,
+          "salon_mood": "fun",
+          "pin": false,
+          "why": "Disco; happy, laid-back. Light, fun disco without holiday or kids tags.",
+          "n_beats": 355,
+          "has_beats": true,
+          "has_highlights": true
+        }
+      ]
+    },
+    "minimal": {
+      "spec": {
+        "label": "Minimal",
+        "bpm": [
+          90,
+          110
+        ],
+        "brief": "sparse, clean, ~90-110 bpm"
+      },
+      "tracks": [
+        {
+          "id": "0b964bf5-f69c-4b5e-bb32-98a5f111a0b3",
+          "title": "Noodlez",
+          "artist": "baegel, Jobii",
+          "bpm": 93,
+          "duration_s": 143,
+          "drop_s": 23.24,
+          "genres": [
+            "beats",
+            "lo-fi-hip-hop",
+            "instrumental-hip-hop"
+          ],
+          "moods": [
+            "hopeful",
+            "laid-back"
+          ],
+          "hasVocals": false,
+          "salon_mood": "minimal",
+          "pin": true,
+          "why": "Reel pick, Minimal only (removed from Luxe). Lo-fi instrumental at 93 bpm; hopeful, laid-back. Sparse enough for a clean cut grid.",
+          "n_beats": 223,
+          "has_beats": true,
+          "has_highlights": true
+        },
+        {
+          "id": "4dbca2dc-1384-4ee5-aec9-7046fc08eb84",
+          "title": "fauna",
+          "artist": "bomull",
+          "bpm": 97,
+          "duration_s": 240,
+          "drop_s": 47.22,
+          "genres": [
+            "ambient",
+            "electronic"
+          ],
+          "moods": [
+            "hopeful",
+            "peaceful"
+          ],
+          "hasVocals": false,
+          "salon_mood": "minimal",
+          "pin": false,
+          "why": "Ambient / electronic; hopeful and peaceful. Sparse, clean, no holiday tags.",
+          "n_beats": 387,
+          "has_beats": true,
+          "has_highlights": true
+        },
+        {
+          "id": "2c74ae43-695f-45f0-b837-217c5ee6a2a8",
+          "title": "Recovery Again",
+          "artist": "Elin Piel",
+          "bpm": 96,
+          "duration_s": 145,
+          "drop_s": 32.84,
+          "genres": [
+            "ambient"
+          ],
+          "moods": [
+            "dreamy",
+            "peaceful",
+            "relaxing"
+          ],
+          "hasVocals": false,
+          "salon_mood": "minimal",
+          "pin": false,
+          "why": "Ambient; dreamy, peaceful, relaxing. Quiet, uncluttered salon bed.",
+          "n_beats": 401,
+          "has_beats": true,
+          "has_highlights": true
+        },
+        {
+          "id": "2aeb5834-866d-47bb-8b0e-ac8455ace874",
+          "title": "Where the Clouds Depart",
+          "artist": "Mandala Dreams",
+          "bpm": 91,
+          "duration_s": 233,
+          "drop_s": 14.26,
+          "genres": [
+            "ambient",
+            "meditation"
+          ],
+          "moods": [
+            "floating",
+            "peaceful",
+            "relaxing"
+          ],
+          "hasVocals": false,
+          "salon_mood": "minimal",
+          "pin": false,
+          "why": "Ambient / meditation; floating, peaceful, relaxing. Intentionally sparse and calm.",
+          "n_beats": 296,
+          "has_beats": true,
+          "has_highlights": true
+        },
+        {
+          "id": "a1b0ddf4-538b-342d-af75-712e61123eb4",
+          "title": "Road 105",
+          "artist": "Nihoni",
+          "bpm": 105,
+          "duration_s": 221,
+          "drop_s": 30.86,
+          "genres": [
+            "ambient",
+            "deep-house",
+            "house"
+          ],
+          "moods": [
+            "dreamy",
+            "hopeful"
+          ],
+          "hasVocals": false,
+          "salon_mood": "minimal",
+          "pin": false,
+          "why": "Ambient + deep-house at 105 bpm; dreamy, hopeful. Clean pulse without luxe-lounge clutter.",
+          "n_beats": 386,
+          "has_beats": true,
+          "has_highlights": true
+        },
+        {
+          "id": "a51897d1-4de8-413f-90f1-887213fb2139",
+          "title": "Firewalk",
+          "artist": "Molife",
+          "bpm": 95,
+          "duration_s": 276,
+          "drop_s": 39.16,
+          "genres": [
+            "organic-house",
+            "house"
+          ],
+          "moods": [
+            "dreamy",
+            "hopeful"
+          ],
+          "hasVocals": false,
+          "salon_mood": "minimal",
+          "pin": false,
+          "why": "Organic-house; dreamy, hopeful. Reserved for Minimal (not also listed under Luxe).",
+          "n_beats": 437,
+          "has_beats": true,
+          "has_highlights": true
+        },
+        {
+          "id": "5e90a8ab-e4e4-46fd-86cc-a1601cf2a23a",
+          "title": "Inner Calm",
+          "artist": "Resonant Circuits",
+          "bpm": 96,
+          "duration_s": 123,
+          "drop_s": 21.3,
+          "genres": [
+            "beats",
+            "chillout",
+            "lo-fi-hip-hop",
+            "instrumental-hip-hop"
+          ],
+          "moods": [
+            "dreamy",
+            "floating",
+            "laid-back",
+            "relaxing"
+          ],
+          "hasVocals": false,
+          "salon_mood": "minimal",
+          "pin": false,
+          "why": "Chillout with a light lo-fi pulse; dreamy, floating, relaxing. Clean and unhurried.",
+          "n_beats": 135,
+          "has_beats": true,
+          "has_highlights": true
+        },
+        {
+          "id": "77fbde88-23b8-49dd-817d-0758c89a05d7",
+          "title": "Seekers",
+          "artist": "Ran the Man",
+          "bpm": 107,
+          "duration_s": 185,
+          "drop_s": 40.5,
+          "genres": [
+            "ambient-house",
+            "deep-house",
+            "house"
+          ],
+          "moods": [
+            "hopeful",
+            "restless"
+          ],
+          "hasVocals": false,
+          "salon_mood": "minimal",
+          "pin": false,
+          "why": "Ambient-house / deep-house at 107 bpm; hopeful. Sparse house texture, not a pop hook.",
+          "n_beats": 335,
+          "has_beats": true,
+          "has_highlights": true
+        },
+        {
+          "id": "f05c3b29-5e8d-4ffd-a8af-d3051c7ab5aa",
+          "title": "Norrliden",
+          "artist": "HATAMITSUNAMI",
+          "bpm": 93,
+          "duration_s": 129,
+          "drop_s": 23.22,
+          "genres": [
+            "trip-hop",
+            "downtempo"
+          ],
+          "moods": [
+            "dreamy",
+            "laid-back"
+          ],
+          "hasVocals": false,
+          "salon_mood": "minimal",
+          "pin": false,
+          "why": "Trip-hop / downtempo at 93 bpm; dreamy, laid-back. Understated and uncluttered.",
+          "n_beats": 198,
+          "has_beats": true,
+          "has_highlights": true
+        },
+        {
+          "id": "f7805a16-84f2-4993-8536-dd2e86c99b0f",
+          "title": "Polyester",
+          "artist": "Dye O",
+          "bpm": 110,
+          "duration_s": 239,
+          "drop_s": 39.4,
+          "genres": [
+            "ambient"
+          ],
+          "moods": [
+            "dreamy",
+            "floating"
+          ],
+          "hasVocals": false,
+          "salon_mood": "minimal",
+          "pin": false,
+          "why": "Ambient at 110 bpm; dreamy, floating. Minimal texture at the top of the BPM window.",
+          "n_beats": 657,
+          "has_beats": true,
+          "has_highlights": true
+        }
+      ]
+    }
+  }
+}

@@ -1,5 +1,5 @@
 // Licensed music library (Mixkit Stock Music Free License; see music/manifest.json for per-track source + licence).
-// Optional Epidemic Sound prototype: MUSIC_SOURCE=epidemic (default mixkit). Production stays on Mixkit; never enable on Render.
+// Optional Epidemic Sound source: MUSIC_SOURCE=epidemic (default mixkit). Mixkit remains the fallback if Epidemic errors.
 'use strict';
 const fs = require('fs'), path = require('path');
 const DIR = path.join(__dirname, 'music');
@@ -8,11 +8,12 @@ const ES = require('./epidemic_music');
 const MOOD_LABEL = { warm: 'Warm & confident', luxe: 'Luxe & velvet', upbeat: 'Upbeat pop', chill: 'Chill', edgy: 'Edgy', edm: 'EDM' };
 const TRACKS = {};
 for (const t of manifest.tracks) {
+  const salonMoods = ({ luxe: ['luxe'], chill: ['luxe', 'minimal'], warm: ['luxe', 'minimal'], upbeat: ['fun'], edm: ['fun'], edgy: ['fun'] })[t.mood] || [];
   TRACKS[t.id] = { label: `${t.label} · ${MOOD_LABEL[t.mood] || t.mood}`, name: t.label, mood: t.mood, moodLabel: MOOD_LABEL[t.mood] || t.mood,
-    bpm: t.bpm, drop_s: t.drop_s, duration_s: t.duration_s, file: path.join(__dirname, t.file), ext: path.extname(t.file).slice(1),
+    moods: salonMoods, bpm: t.bpm, drop_s: t.drop_s, duration_s: t.duration_s, file: path.join(__dirname, t.file), ext: path.extname(t.file).slice(1),
     title: t.title, artist: t.artist, license: t.license, source_url: t.source_url };
 }
-TRACKS.none = { label: 'No music', name: 'No music', mood: 'none', moodLabel: 'No music', bpm: 100 };
+TRACKS.none = { label: 'No music', name: 'No music', mood: 'none', moodLabel: 'No music', moods: [], bpm: 100 };
 // retired ffmpeg-synth placeholders -> closest real track (old projects keep working)
 const LEGACY = { velvet: 'velvet-house', glow: 'one-more-dance', silk: 'green-chair' };
 const DEFAULT = 'velvet-house';
@@ -61,4 +62,20 @@ function downbeatsFor(id, total, musicOffset = 0) {
 }
 // Storage key for the shared library copy (must pass storage.safeKey, which only allows projects/<id>/...)
 const storageKey = id => 'projects/library/music/' + require('path').basename(fileFor(id) || (resolve(id) + '.m4a'));
-module.exports = { storageKey, manifest, TRACKS, LEGACY, DEFAULT, MOOD_LABEL, resolve, fileFor, bpmFor, dropFor, beatsFor, beatsMetaFor, downbeatsFor, source };
+function listTracks() {
+  if (source() === 'epidemic') {
+    const rows = ES.listPickerTracks();
+    const none = { id: 'none', label: 'No music', name: 'No music', mood: 'none', moodLabel: 'No music', moods: [], bpm: null, drop_s: null };
+    return [none, ...rows];
+  }
+  return Object.entries(TRACKS).map(([k, v]) => ({ id: k, label: v.label, name: v.name, mood: v.mood, moodLabel: v.moodLabel, moods: v.moods || [], bpm: v.bpm, drop_s: v.drop_s ?? null }));
+}
+function orderForMood(tracks, mood) {
+  const m = String(mood || '').toLowerCase();
+  const none = tracks.filter(t => t.id === 'none');
+  const match = tracks.filter(t => t.id !== 'none' && (t.moods || []).map(x => String(x).toLowerCase()).includes(m));
+  const rest = tracks.filter(t => t.id !== 'none' && !match.includes(t));
+  return { none, match, rest };
+}
+module.exports = { storageKey, manifest, TRACKS, LEGACY, DEFAULT, MOOD_LABEL, resolve, fileFor, bpmFor, dropFor, beatsFor, beatsMetaFor, downbeatsFor, source, listTracks, orderForMood };
+

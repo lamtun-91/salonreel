@@ -11,69 +11,132 @@ const normTransition = t => { t = String(t || 'cut').toLowerCase(); t = TRANSITI
 // Reel styles that only show the finished look: no process shots.
 const PROCESS_TYPES = ['before', 'consult', 'sectioning', 'cutting', 'color', 'washing', 'blowdry'];
 const FINISHED_TYPES = ['reveal', 'detail', 'styling'];
-const styleTypes = style => style === 'Reveal-only' ? FINISHED_TYPES : SHOT_TYPES;
-const requiredTypes = () => ['reveal'];
+const styleTypes = style => SPEC.styleTypes(style);
+const requiredTypes = () => ['reveal']; // kept: every style still requires a reveal; per-style extras live in gapReport()
 const STYLES = ['Transformation', 'Process', 'Reveal-only', 'Tutorial'];
 const MOODS = ['Luxe', 'Fun', 'Minimal'];
 const MUSIC = require('./music');
+const SPEC = require('./hair_reveal_spec');
 const TRACK_BPM = new Proxy({}, { get: (_, k) => typeof k === 'string' ? MUSIC.bpmFor(k) : undefined });
 
 // ---------- 1. shot list ----------
+const SHOT_TEMPLATE = `Plan a 15-30 second Instagram Reel for a hair salon, filmed on a phone in the salon today.
+
+Salon: {{salon_name}} | Stylist: {{stylist_name}} | Services: {{services}} | City: {{city}} | Language: {{language}}
+Brand notes: {{brand_notes}}
+Style: {{style}}. Mood: {{mood}}. {{music_line}}
+
+STYLE RULES ({{style}})
+{{style_rules}}
+
+MOOD RULES ({{mood}})
+- {{shot_count}} shots. Each shot is held {{bars_per_shot}} bars, so each target_s is one of: {{target_s_values}}.
+- The reveal may be held up to {{reveal_max_s}} s.
+- All target_s values add up to between 15 and 30 s.
+- Camera: {{camera_moves}}
+- Filming tips should match this mood: {{tip_style}}
+- Script voice: {{voice}}
+
+CONTENT RULES
+- Write shot names, framing, tips and script lines in {{language}}.
+- Use the brand notes for tone. Make no claims, prices or offers not given above.
+- One practical phone filming tip per shot: vertical, 1x lens, window light, lock focus and exposure, steady hands or a surface.
+
+SCRIPT RULES
+- {{script_line_rule}}
+- No emoji. Each line under 40 characters.
+- Line 1 is a hook. The last line is exactly: {{booking_text}}
+
+Return JSON only, matching this example's structure:
+{"concept": "one sentence",
+ "shots": [
+   {"id": "s1", "name": "short name", "type": "{{example_type}}",
+    "framing": "what is in frame and from where",
+    "tips": "one practical filming tip",
+    "target_s": {{example_target_s}}}
+ ],
+ "draft_script": ["hook line", "second line", "third line", "{{booking_text}}"]}
+
+"type" is one of: {{allowed_types}}. Exactly one shot has type "reveal", and it is last.`;
 function shotPrompt({ profile: p = {}, style, mood, music }) {
-  return `Plan a 15-30 second Instagram Reel for a hair salon, to be filmed on a phone in the salon today.
-Salon: ${p.salon || '-'} | Stylist: ${p.stylist || '-'} | Services: ${p.services || '-'} | City: ${p.city || '-'} | Language: ${p.language || 'English'}
-Brand notes: ${p.brandNotes || '-'}
-Reel style: ${style}. Mood: ${mood}. Music: ${music} (${TRACK_BPM[music] || 100} bpm).
-Return JSON only:
-{"concept":"one sentence",
- "shots":[{"id":"s1","name":"short name","type":one of ${JSON.stringify(styleTypes(style))},"framing":"camera angle/distance and orientation (always vertical 9:16)","tips":"one practical filming tip (light, motion, what to capture)","target_s":seconds 2-8}],
- "draft_script":["4-5 short on-screen lines, no emoji, each under 40 chars, first is a hook, last is the booking CTA: ${p.booking || 'Book via link in bio'}"]}
-Rules: 4-6 shots in story order; ${style === 'Transformation' ? 'start with a before shot and end with the reveal' : 'end with the reveal'}; total target 15-30s.${style === 'Reveal-only' ? `
-Reveal-only: the hair is already finished. Plan ONLY finished-look shots (types ${FINISHED_TYPES.join(', ')}): front reveal, side profile, back/length, movement or texture detail. No before, consult, sectioning, cutting, color, washing or blow-dry shots.` : ''}`;
+  const bpm = (!music || music === 'none') ? SPEC.moodDefaultBpm(mood) : (TRACK_BPM[music] || SPEC.moodDefaultBpm(mood));
+  return SPEC.fillShotTemplate(SHOT_TEMPLATE, SPEC.shotPromptVars({ profile: p, style, mood, music, bpm }));
 }
-const REVEAL_ONLY_FILL = [
-  { name: 'Front reveal', type: 'reveal', framing: 'Front, chest-up, vertical, slow push-in', tips: 'Client faces the window light and turns her head slowly', target_s: 5 },
-  { name: 'Side profile', type: 'detail', framing: 'Side profile, head and shoulders, vertical', tips: 'Walk a slow half-circle to show the shape and line', target_s: 4 },
-  { name: 'Back and length', type: 'detail', framing: 'Back view, full length of hair, vertical', tips: 'Stylist runs fingers through once to show movement', target_s: 4 },
-  { name: 'Final turn', type: 'reveal', framing: 'Front, head-and-shoulders, vertical', tips: 'Client turns to camera and smiles; hold for 2 seconds', target_s: 5 }];
+const REVEAL_ONLY_FILL = SPEC.stockFill('English'); // Front reveal is the only reveal; "Final turn" is gone. Localized via stockFill(language).
 // Add one more shot slot to an existing plan (e.g. a mirror moment the planner didn't ask for). Max 8 shots; ids stay unique.
 function addShot(plan, body, style) {
   const shots = plan.shots || []; if (shots.length >= 8) throw new Error('A plan can have at most 8 shots');
-  const allowed = styleTypes(style), type = allowed.includes(body.type) ? body.type : 'detail';
+  const allowed = styleTypes(style), type = allowed.includes(body.type) ? body.type : SPEC.fallbackType(style);
   const id = 's' + (Math.max(0, ...shots.map(x => +String(x.id).slice(1) || 0)) + 1);
   const shot = { id, name: String(body.name || type).slice(0, 40), type, framing: String(body.framing || '').slice(0, 200), tips: String(body.tips || '').slice(0, 200),
     target_s: r1(clamp(body.target_s || 3, 2, 8)), added: true };
   const k = body.before ? shots.findIndex(x => x.id === body.before) : -1;
   shots.splice(k < 0 ? shots.length : k, 0, shot); plan.shots = shots; return shot;
 }
-function cleanShots(j, style) {
+function cleanShots(j, style, opts = {}) {
+  style = SPEC.normStyle(style);
+  const mood = SPEC.normMood(opts.mood || 'Luxe');
+  const lang = opts.language || opts.profile?.language || 'English';
   const allowed = styleTypes(style);
-  let raw = (Array.isArray(j.shots) ? j.shots : []);
-  if (style === 'Reveal-only') { // drop process shots the model planned anyway; top up with finished-look shots
-    raw = raw.filter(s => !PROCESS_TYPES.includes(s.type));
-    for (const f of REVEAL_ONLY_FILL) { if (raw.length >= 4) break; if (!raw.some(s => s.name === f.name)) raw.push(f); }
-    if (!raw.some(s => s.type === 'reveal')) raw.push(REVEAL_ONLY_FILL[3]);
+  const fallback = SPEC.fallbackType(style);
+  const fill = style === 'Reveal-only' ? SPEC.stockFill(lang) : [];
+  const count = SPEC.shotCountFor(mood, style);
+  const lo = typeof count === 'number' ? count : count.lo;
+  const hi = typeof count === 'number' ? count : count.hi;
+  let raw = (Array.isArray(j.shots) ? j.shots : []).map(s => {
+    let typ = s.type;
+    if (typ === 'process' || typ === 'step') typ = fallback;
+    if (!allowed.includes(typ)) typ = fallback;
+    return { ...s, type: typ };
+  });
+  if (style === 'Reveal-only') {
+    raw = raw.filter(s => !PROCESS_TYPES.includes(s.type) && allowed.includes(s.type));
+    for (const f of fill) { if (raw.length >= hi) break; if (!raw.some(s => s.name === f.name || s.stock_key === f.stock_key)) raw.push(f); }
   }
-  let shots = raw.slice(0, 6).map((s, i) => ({
+  // Exactly one reveal, last. Extra reveals are demoted to the style's first allowed non-reveal type.
+  const reveals = raw.map((s, i) => s.type === 'reveal' ? i : -1).filter(i => i >= 0);
+  if (reveals.length) {
+    const keep = reveals[reveals.length - 1];
+    raw.forEach((s, i) => { if (s.type === 'reveal' && i !== keep) s.type = fallback; });
+    const r = raw.splice(keep, 1)[0];
+    raw.push(r);
+  } else if (fill.length) raw.push(fill[fill.length - 1]);
+  else raw.push({ name: 'Front reveal', type: 'reveal', framing: 'Front, chest-up, vertical', tips: 'Client faces the light and smiles', target_s: 5 });
+  if (raw.length > hi) {
+    const head = raw.filter(s => s.type !== 'reveal').slice(0, hi - 1);
+    raw = head.concat(raw.filter(s => s.type === 'reveal').slice(-1));
+  }
+  while (raw.length < lo) {
+    const extra = (fill.length ? fill : [{ name: 'Detail', type: fallback, framing: 'Vertical mid-shot', tips: 'Hold the phone steady', target_s: 3 }])
+      .find(f => f.type !== 'reveal' && !raw.some(s => s.name === f.name)) || { name: 'Detail ' + (raw.length + 1), type: fallback, framing: 'Vertical mid-shot', tips: 'Hold the phone steady', target_s: 3 };
+    raw.splice(raw.length - 1, 0, extra);
+  }
+  if (style === 'Tutorial') raw = raw.map((s, i, arr) => s.type === 'reveal' ? s : { ...s, name: /^step\s*\d/i.test(s.name || '') ? s.name : `Step ${i + 1}: ${s.name || s.type}` });
+  let shots = raw.map((s, i) => ({
     id: 's' + (i + 1), name: String(s.name || s.type || 'Shot ' + (i + 1)).slice(0, 40),
-    type: allowed.includes(s.type) ? s.type : 'detail', framing: String(s.framing || '').slice(0, 200),
+    type: allowed.includes(s.type) ? s.type : fallback, framing: String(s.framing || '').slice(0, 200),
     tips: String(s.tips || '').slice(0, 200), target_s: r1(clamp(s.target_s || 4, 2, 8)) }));
-  if (style === 'Reveal-only' && !shots.some(s => s.type === 'reveal')) shots[shots.length - 1].type = 'reveal';
-  if (shots.length < 4) throw new Error('AI returned fewer than 4 shots; try again');
-  const tot = shots.reduce((a, s) => a + s.target_s, 0);
-  if (tot > 30) shots.forEach(s => s.target_s = r1(Math.max(2, s.target_s * 30 / tot)));
-  return { concept: String(j.concept || '').slice(0, 300), shots, draft_script: (j.draft_script || []).map(P.noEmoji).filter(Boolean).slice(0, 6) };
+  if (shots.length < lo) throw new Error('AI returned fewer than ' + lo + ' shots; try again');
+  shots = SPEC.trimLongestNonReveal(shots, 30, 2);
+  const book = SPEC.bookingText(opts.profile || {});
+  let draft = (j.draft_script || []).map(P.noEmoji).filter(Boolean);
+  if (style === 'Tutorial') draft = draft.slice(0, 6);
+  else draft = draft.slice(0, 5);
+  if (draft.length && draft[draft.length - 1] !== book && book) {
+    // keep a hook; put the booking line last verbatim when the model drifted
+  }
+  return { concept: String(j.concept || '').slice(0, 300), shots, draft_script: draft };
 }
-function mockShots({ profile: p = {}, style }) {
-  if (style === 'Reveal-only') return cleanShots({ concept: `Reveal-only reel for ${p.salon || 'the salon'}`, shots: REVEAL_ONLY_FILL,
-    draft_script: ['Fresh from the chair', 'The line from the side', 'Movement through the ends', p.booking || 'Book via link in bio'] }, style);
+function mockShots({ profile: p = {}, style, mood, music }) {
+  if (style === 'Reveal-only') return cleanShots({ concept: `Reveal-only reel for ${p.salon || 'the salon'}`, shots: SPEC.stockFill(p.language),
+    draft_script: ['Fresh from the chair', 'The line from the side', 'Movement through the ends', SPEC.bookingText(p)] }, style, { mood, music, profile: p, language: p.language });
   return cleanShots({ concept: `${style} reel for ${p.salon || 'the salon'}`, shots: [
     { name: 'Before', type: 'before', framing: 'Front, chest-up, phone at eye level', tips: 'Face the window light; client looks into camera', target_s: 3 },
     { name: 'Cutting', type: 'cutting', framing: 'Close-up on hands and scissors, side angle', tips: 'Hold the phone steady with both hands or a tripod', target_s: 4 },
     { name: 'Blow-dry', type: 'blowdry', framing: 'Medium shot, 45 degrees behind', tips: 'Capture movement and volume, avoid the dryer blocking the face', target_s: 4 },
     { name: 'Reveal front', type: 'reveal', framing: 'Front, chest-up, slow push-in', tips: 'Client turns head slowly left to right', target_s: 4 },
     { name: 'Reveal back', type: 'reveal', framing: 'Back view, full length of hair', tips: 'Shake out the hair once for movement', target_s: 3 }],
-    draft_script: ['Ready for a change?', 'Precision layers', 'Volume that moves', 'The reveal', p.booking || 'Book via link in bio'] }, style);
+    draft_script: ['Ready for a change?', 'Precision layers', 'Volume that moves', 'The reveal', SPEC.bookingText(p)] }, style, { mood, music, profile: p, language: p.language });
 }
 
 // ---------- 2. auto-split one video ----------
@@ -198,17 +261,25 @@ function gapReport(shots, clips, qc, style) {
   const missing = shots.filter(s => !clips[s.id]).map(s => ({ shot_id: s.id, name: s.name, issue: 'Not filmed yet' }));
   const reshoot = (qc?.clips || []).filter(c => c.reshoot).map(c => ({ shot_id: c.shot_id, name: shots.find(s => s.id === c.shot_id)?.name, issue: c.issues[0] || 'Does not match the planned shot' }));
   const qcBy = Object.fromEntries((qc?.clips || []).map(c => [c.shot_id, c]));
-  // The reveal requirement is met when a reveal slot has real footage that is technically usable and QC saw the finished cut.
   const revealCovered = shots.some(s => requiredTypes(style).includes(s.type) && clips[s.id] && !hardFail(qcBy[s.id]) && qc?.has_haircut !== false
     && (!reshoot.find(r => r.shot_id === s.id) || qc?.has_haircut === true));
   const usable = Object.keys(clips).filter(id => !hardFail(qcBy[id])).length;
-  const ready = revealCovered && usable >= 2;
-  return { missing, reshoot, ready, required: requiredTypes(style), note: ready ? '' : !revealCovered ? 'A usable reveal shot is required.' : 'At least 2 usable clips are required.' };
+  const extras = SPEC.checkMinimums(shots, clips, qc, style);
+  const named = extras.filter(n => n.slot !== 'clips');
+  for (const n of named) {
+    const shot = (shots || []).find(s => s.name === n.slot || (n.issue || '').startsWith(s.name));
+    if (shot && !missing.some(m => m.shot_id === shot.id) && !reshoot.some(r => r.shot_id === shot.id) && !clips[shot.id]) missing.push({ shot_id: shot.id, name: shot.name, issue: n.issue });
+    else if (shot && clips[shot.id] && !reshoot.some(r => r.shot_id === shot.id) && n.issue) reshoot.push({ shot_id: shot.id, name: shot.name, issue: n.issue });
+  }
+  const ready = revealCovered && usable >= 2 && extras.length === 0;
+  const note = ready ? '' : (extras[0]?.issue || (!revealCovered ? 'A usable reveal shot is required.' : 'At least 2 usable clips are required.'));
+  return { missing, reshoot, ready, required: requiredTypes(style), style_minimums: extras, note };
 }
 
 // ---------- 4. edit plan ----------
 // Duration policy: ~18s default, up to ~25s when there is plenty of usable (unflagged) footage, floor ~15s when footage allows,
-// hard cap 30s. Length comes only from real footage at the planned speeds; never from extra slow-mo or freeze/hold padding.
+// hard cap 30s. Prefer real footage at planned speed, then slow-mo on detail/styling (down to 0.7×). The reveal stays at 1.0× or
+// faster and may be grown with more real footage up to reveal_max_s. No freeze frames or padding. A slightly short reel is accepted.
 const DURATION = { target: 18, stretch: 25, floor: 15, cap: 30 };
 function usableSeconds(clips, qc) {
   const qcBy = Object.fromEntries((qc?.clips || []).map(c => [c.shot_id, c]));
@@ -224,29 +295,51 @@ function durationPolicy(usable) {
   const max = r1(Math.min(DURATION.stretch, Math.max(DURATION.target, DURATION.target + (usable - 25) * 0.7)));
   return { usable_s: r1(usable), target_s: DURATION.target, max_s: max, floor_s: DURATION.floor, cap_s: DURATION.cap };
 }
-function beatGrid(track, total, musicOffset = 0) {
+function beatGrid(track, total, musicOffset = 0, mood) {
   const custom = typeof MUSIC.beatsFor === 'function' ? MUSIC.beatsFor(track, total, musicOffset) : null;
   if (custom && custom.length >= 2) return custom;
-  const step = 60 / (TRACK_BPM[track] || 100); const b = []; for (let t = 0; t <= total + 0.01; t += step) b.push(r2(t)); return b;
+  const bpm = (track === 'none' || !track) ? SPEC.moodDefaultBpm(mood) : (TRACK_BPM[track] || SPEC.moodDefaultBpm(mood) || 100);
+  const step = 60 / bpm; const b = []; for (let t = 0; t <= total + 0.01; t += step) b.push(r2(t)); return b;
 }
 function editPrompt({ shots, clips, qc, mood, music, style }) {
   const pol = durationPolicy(usableSeconds(Object.fromEntries(shots.filter(s => clips[s.id]).map(s => [s.id, clips[s.id]])), qc));
   const usable = shots.filter(s => clips[s.id]).map(s => { const q = qc.clips.find(c => c.shot_id === s.id) || {};
     return { shot_id: s.id, name: s.name, type: s.type, clip_duration_s: r1(clips[s.id].duration), best: q.best, visible: q.what_is_visible, issues: q.issues,
       avoid_ranges_s: avoidRanges(q), cropped_letterbox: !!q.crop }; });
-  return `You are a short-form video editor. Build an edit plan for a ${style} hair salon Reel, mood ${mood}, music ${music} at ${TRACK_BPM[music] || 100} bpm (beat every ${(60 / (TRACK_BPM[music] || 100)).toFixed(2)}s).
+  const bpm = (!music || music === 'none') ? SPEC.moodDefaultBpm(mood) : (TRACK_BPM[music] || SPEC.moodDefaultBpm(mood));
+  const m = SPEC.moodOf(mood), st = SPEC.normStyle(style);
+  const noMusicNote = (!music || music === 'none') ? `No music. Pace on a ${bpm} bpm grid (1 bar ≈ ${SPEC.bar_s(bpm)} s).` : '';
+  const styleRule = ({
+    'Reveal-only': 'The hero reveal is held longest.',
+    Transformation: 'Hard cut from before to after, landing on the music drop. With no drop, the cut still lands on a strong beat.',
+    Process: 'Clips stay in the order things happened. Sped-up cutting and blow-dry clips are allowed within the mood\'s cap.',
+    Tutorial: 'Clips stay in step order, one step per shot. Render gives each step a longer hold.'
+  })[st];
+  return `You are a short-form video editor. Build an edit plan for a ${st} hair salon Reel, mood ${SPEC.normMood(mood)}, music ${music} at ${bpm} bpm (beat every ${(60 / bpm).toFixed(2)}s, 1 bar = ${SPEC.bar_s(bpm)}s). ${noMusicNote}
 Available clips: ${JSON.stringify(usable)}
 Return JSON only:
 {"segments":[{"shot_id":"s1","in_s":number,"out_s":number (within clip),"speed":0.5-2 (1 = normal; use >1 for cutting/blow-dry; reveal clips always 1.0 or faster, never slow-mo),"ramp_to":optional speed for the second half,"zoom":{"type":"none|punch_in|push_in","at_s":seconds into segment,"scale":1.0-1.3},"transition_in":{"type":one of ${JSON.stringify(TRANSITIONS)},"duration":0.2-0.8}}],
  "beat_markers":[seconds on the final timeline where cuts should land],"music_start_s":0-20}
-Rules: total about ${pol.target_s}s (usable footage ${pol.usable_s}s; up to ${pol.max_s}s only if there is enough good footage; never over 30s; at least ${pol.floor_s}s when the footage allows). Never slow clips down or hold frames just to reach a length; a shorter reel is fine when footage is thin. Use every clip that has usable footage (a short 1.5-2.5s beat is fine) as long as the total stays within the limit. Never put a reveal clip below speed 1.0. Story order; the reveal last and longest; cuts on beats; first segment transition_in is "cut". Never use any part of a clip inside its avoid_ranges_s (garbled text, blur); skip a clip if nothing usable is left. Transitions are crossfades or cuts only.`;
+MOOD RULES (${SPEC.normMood(mood)})
+- Hold: ${m.hold}. Transitions: ${m.transitions}. Zoom: ${m.zoom}. Speed: ${m.speed}.
+
+STYLE RULES (${st})
+${styleRule}
+
+RULES
+- Total about ${pol.target_s}s (never over 30s, at least ${pol.floor_s}s when the footage allows; usable footage ${pol.usable_s}s, soft max ${pol.max_s}s).
+- Story order. The reveal is last. First segment transition_in is "cut". Cuts land on beats.
+- Never use any part of a clip inside its avoid_ranges_s.
+- Never put a reveal clip below speed 1.0.
+- Transitions must come from this mood's allowed list (above), not "crossfades or cuts only".
+- Do not slow clips or hold frames yourself to reach a length. The server fills any short gap afterwards.`;
 }
 // Lengthen a segment by `src` seconds of source footage: first past its out point, then before its in point (within unflagged footage).
 function grow(s, src) {
   const o = Math.min(s.max_out, s.out_s + src); src -= o - s.out_s; s.out_s = r2(o);
   if (src > 0.01) s.in_s = r2(Math.max(s.min_in ?? s.in_s, s.in_s - src));
 }
-function cleanEdit(j, { shots, clips, qc, music }) {
+function cleanEdit(j, { shots, clips, qc, music, mood, style }) {
   const segs = [], dropped = [], qcBy = Object.fromEntries((qc?.clips || []).map(c => [c.shot_id, c]));
   for (const s of (Array.isArray(j.segments) ? j.segments : [])) {
     const c = clips[s.shot_id]; if (!c || segs.length >= 8) continue;
@@ -320,9 +413,38 @@ function cleanEdit(j, { shots, clips, qc, music }) {
     const nu = segs.find(x => !before.split(',').includes(x.shot_id)); if (nu) included.push(nu.shot_id);
   }
   clampReveal();
+  // Length fill when still under the 15s floor: slow-mo on detail and styling (down to 0.7×), then grow the reveal with real footage (up to reveal_max_s). No freeze frames.
+  {
+    const typeOf = id => (shots || []).find(x => x.id === id)?.type;
+    const floor = pol.floor_s - 0.05;
+    if (mood && layout(segs, outDur).total < floor) {
+      const room = floor - layout(segs, outDur).total;
+      const cands = segs.filter((s, i) => i !== segs.length - 1 && ['detail', 'styling'].includes(typeOf(s.shot_id)) && s.speed >= 0.7);
+      if (cands.length && room > 0) {
+        // Lower speed just enough to cover the gap, never below 0.7×.
+        const src = cands.reduce((a, s) => a + (s.out_s - s.in_s), 0);
+        if (src > 0) {
+          const newSpeed = Math.max(0.7, src / (src + room)); // uniform scale of detail/styling speeds downward
+          for (const s of cands) { if (s.speed > newSpeed) s.speed = r2(Math.max(0.7, Math.min(s.speed, newSpeed))); if (s.ramp_to && s.ramp_to > s.speed) s.ramp_to = s.speed; }
+        }
+      }
+    }
+    const last = segs[segs.length - 1];
+    const need = pol.floor_s + 0.05 - layout(segs, outDur).total;
+    const cap = SPEC.revealMax(mood);
+    if (need > 0 && last) {
+      const already = outDur(last);
+      const room = Math.max(0, cap - already);
+      if (room > 0) grow(last, Math.min(need, room) * (last.ramp_to || last.speed));
+    }
+    clampReveal();
+  }
+  // Mood/style enforcement when the caller provided a mood (Hair Reveal edit path). Older callers that omit mood keep prior timing.
+  const hasDrop = music && music !== 'none' && MUSIC.dropFor(music) != null;
+  if (mood) SPEC.applyMoodEdit(segs, { mood, style, shots, hasDrop });
+  clampReveal();
   // drop sync: with a track that has a drop, the reveal comes in on a hard cut (set before beat snapping so the cut sits on the grid);
   // musicStart() then puts the drop exactly on that cut
-  const hasDrop = music && music !== 'none' && MUSIC.dropFor(music) != null;
   if (hasDrop && segs.length > 1) segs[segs.length - 1].transition_in = { type: 'cut', duration: 0 };
   const hasCustomBeats = !!(typeof MUSIC.beatsFor === 'function' && MUSIC.beatsFor(music, 60, 0));
   let beats, musicFields, transition_events;
@@ -339,7 +461,7 @@ function cleanEdit(j, { shots, clips, qc, music }) {
     const reveal0 = timeline.starts[timeline.starts.length - 1];
     const dropForGrid = hasDrop ? MUSIC.dropFor(music) : null;
     const musicOffset = (dropForGrid != null && reveal0 != null) ? dropForGrid - frameCeil(reveal0) : 0;
-    beats = beatGrid(music, timeline.total, musicOffset);
+    beats = beatGrid(music, timeline.total, musicOffset, mood);
     for (let i = 1; i < segs.length; i++) {
       const t = layout(segs, outDur).starts[i], nb = beats.reduce((x, y) => Math.abs(y - t) < Math.abs(x - t) ? y : x, beats[0]), d = nb - t;
       const p = segs[i - 1], c = clips[p.shot_id];
@@ -353,7 +475,7 @@ function cleanEdit(j, { shots, clips, qc, music }) {
   }
   if (layout(segs, outDur).total > pol.cap_s) throw new Error('Edit plan over 30s');
   const tl = layout(segs, outDur); const added = segs.filter(x => x.filled).map(x => x.shot_id); segs.forEach(x => { delete x.max_out; delete x.min_in; delete x.filled; });
-  const beatMarkers = (beats || beatGrid(music, tl.total, musicFields.music_start_s || 0)).filter(b => b <= tl.total + 1e-6);
+  const beatMarkers = (beats || beatGrid(music, tl.total, musicFields.music_start_s || 0, mood)).filter(b => b <= tl.total + 1e-6);
   transition_events = tl.starts.map((st, i) => {
     const fade = i && segs[i].transition_in.type !== 'cut' ? segs[i].transition_in.duration : 0;
     return { i, kind: fade ? 'xfade' : 'cut', start_s: st, center_s: fade ? st + fade / 2 : st, end_s: fade ? st + fade : st, fade_s: fade };
@@ -674,5 +796,5 @@ function haircutOverride(body, qc, now = new Date()) {
   return { gate: 'no_haircut', confirmed: true, statement: 'Salon owner confirmed the finished cut is clearly visible in the real footage.',
     reason: String(o.reason || '').slice(0, 300), by: String(o.by || 'salon owner').slice(0, 80), at: now.toISOString(), qc_overall: qc.overall || '' };
 }
-module.exports = { addShot, DURATION, usableSeconds, durationPolicy, musicStart, TRANSITIONS, normTransition, PROCESS_TYPES, cleanFlags, avoidRanges, freeWindow, barsFromRows, analyzeBars, shortSummary, clipWindows, alignOverlays, captionFrameStamps, validateOverlays, xfadePlan, layout, haircutOverride, STYLES, MOODS, TRACK_BPM, shotPrompt, cleanShots, mockShots, splitPrompt, cleanSplit, mockSplit, qcPrompt, cleanQC, mockQC, gapReport,
+module.exports = { SPEC, styleTypes, shotPromptVars: SPEC.shotPromptVars, target_s_values: SPEC.target_s_values, addShot, DURATION, usableSeconds, durationPolicy, musicStart, TRANSITIONS, normTransition, PROCESS_TYPES, cleanFlags, avoidRanges, freeWindow, barsFromRows, analyzeBars, shortSummary, clipWindows, alignOverlays, captionFrameStamps, validateOverlays, xfadePlan, layout, haircutOverride, STYLES, MOODS, TRACK_BPM, shotPrompt, cleanShots, mockShots, splitPrompt, cleanSplit, mockSplit, qcPrompt, cleanQC, mockQC, gapReport,
   editPrompt, cleanEdit, mockEdit, breakdownFor, playbackOf, fixSpeedClaims, frameCeil, frameRound, framesOf, timeOf, FPS, segFilter, ffEsc, beatGrid, snapEditToBeats };

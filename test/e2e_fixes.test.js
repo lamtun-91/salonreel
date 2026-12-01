@@ -98,16 +98,23 @@ test('analyzeBars finds a blurred-fill seam and flat bars, ignores normal frames
 });
 
 // ---- #3 caption zones (ffmpeg/ASS) ----
-test('ASS: salon name top band and captions in a separate boxed lower band, inside Reels safe area', () => {
-  const ass = P.buildAss({ lines: [{ start_s: 0, end_s: 2, text: 'Book via link in bio' }], salon: 'Olya Atelier', duration: 5, tone: 'luxe' });
+test('ASS: default render has no burned-in text; caption zone stays in the Reels safe area when captions are on', () => {
+  const off = P.buildAss({ lines: [{ start_s: 0, end_s: 2, text: 'Hook line' }], salon: 'Olya Atelier', duration: 5, tone: 'luxe' });
+  assert.doesNotMatch(off, /Dialogue:.*,Brand,/);
+  assert.doesNotMatch(off, /Olya Atelier/);
+  assert.doesNotMatch(off, /Dialogue:.*,Cap,/);
+  const ass = P.buildAss({ lines: [{ start_s: 0, end_s: 2, text: 'Hook line' }], salon: 'Olya Atelier', duration: 5, tone: 'luxe', captionsOn: true });
   const st = n => ass.split('\n').find(l => l.startsWith('Style: ' + n)).split(',');
-  const cap = st('Cap'), brand = st('Brand');
-  assert.equal(cap[15], '3', 'caption uses an opaque backing box (BorderStyle 3)');
-  assert.equal(cap[18], '2'); assert.equal(brand[18], '8');
+  const cap = st('Cap');
+  assert.equal(cap[18], '2');
   assert.ok(1920 - +cap[21] <= 1920 * 0.65, 'caption bottom above the bottom 35%');
-  assert.ok(+brand[21] >= 1920 * 0.14, 'brand below the top 14%');
-  assert.ok(+brand[16] > 0 || +brand[17] > 0, 'brand outline/shadow');
+  assert.match(ass, /Dialogue: 1,.*Cap,/);
+  assert.doesNotMatch(ass, /Olya Atelier/);
+  assert.doesNotMatch(ass, /Dialogue:.*,Brand,/);
+  assert.deepEqual(P.BRAND_ZONE, { topY: 285, size: 46 });
+  assert.deepEqual(P.CAPTION_ZONE, { bottomY: 1230, size: 66, marginL: 90, marginR: 160 });
 });
+
 
 // ---- #6 caption alignment + summary ----
 test('alignOverlays snaps lines to the clip on screen (59fcaf352564 case)', () => {
@@ -172,7 +179,7 @@ test('validateOverlays flags windows outside clip bounds or overlapping', () => 
 });
 
 // ---- #10 duration policy ----
-test('duration policy: ~18s default, stretch to <=25s with plenty of usable footage, never pads with slow-mo', () => {
+test('duration policy: ~18s default, stretch to <=25s with plenty of usable footage, no freeze-frame padding', () => {
   assert.equal(S.durationPolicy(20).max_s, 18); assert.equal(S.durationPolicy(60).max_s, 25);
   const mk = (n, d, flags = {}) => { const clips = {}, qc = { clips: [] };
     for (let i = 1; i <= n; i++) { clips['s' + i] = { duration: d, src_start: 0 }; qc.clips.push({ shot_id: 's' + i, flags: flags['s' + i] || [] }); } return { clips, qc }; };
@@ -183,7 +190,7 @@ test('duration policy: ~18s default, stretch to <=25s with plenty of usable foot
   // moderate footage, short plan -> grown toward ~18 from real footage at the same speed
   ({ clips, qc } = mk(4, 6)); e = S.cleanEdit(plan(4, 2.5), { clips, qc, music: 'velvet-house' });
   assert.ok(e.total >= 15 && e.total <= 18.6, String(e.total)); assert.ok(e.segments.every(s => s.speed === 1));
-  // thin footage: shorter reel is fine; no slow-mo added
+  // thin footage: shorter reel is fine; no freeze-frame padding
   ({ clips, qc } = mk(3, 3)); e = S.cleanEdit(plan(3, 3), { clips, qc, music: 'velvet-house' });
   assert.ok(e.total < 15, String(e.total)); assert.ok(e.segments.every(s => s.speed === 1 && s.out_s <= 3));
   // flagged time is not usable

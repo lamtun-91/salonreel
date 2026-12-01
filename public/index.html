@@ -63,9 +63,11 @@ label{font-size:12px;font-weight:600;color:var(--mut);display:block;margin:12px 
 <div class="two"><div><label>Reel style</label><select id="style"></select></div><div><label>Mood</label><select id="mood"></select></div>
 <div><label>Music</label><select id="music"></select></div><div><label>Language</label><select id="language"><option>English</option><option>Spanish</option><option>French</option><option>Vietnamese</option><option>Portuguese</option><option>German</option><option>Italian</option></select></div></div>
 <details><summary>Salon profile (saved on this device per salon)</summary>
-<div class="two"><div><label>Stylist name</label><input id="stylist"></div><div><label>City tag</label><input id="city" placeholder="e.g. Brooklyn"></div>
-<div><label>Services</label><input id="services"></div><div><label>Booking text</label><input id="booking" placeholder="Book via link in bio"></div></div>
+<div class="two"><div><label>Stylist name</label><input id="stylist"></div><div><label>Stylist handle</label><input id="stylist_handle" placeholder="@olya.atelier"></div>
+<div><label>City tag</label><input id="city" placeholder="e.g. Brooklyn"></div><div><label>Services</label><input id="services"></div>
+<div><label>Booking text (max 40 characters)</label><input id="booking" maxlength="40" placeholder="Book via link in bio"><div class="err" id="bookingErr"></div></div></div>
 <label>Brand notes</label><textarea id="brandNotes" rows="2"></textarea></details>
+<label class="consent"><input type="checkbox" id="captionsOn"><span>Burn on-screen captions into the video (off by default; the salon name and booking line are never burned in)</span></label>
 <div class="err" id="e0"></div><div class="row" style="margin-top:18px"><button class="btn rose" id="planBtn">Write script &amp; shot list →</button></div></section>
 
 <section id="s1"><h2>Your shot list</h2><p class="s" id="concept"></p><div id="shots"></div><label>Draft script</label><div id="draft" style="font-size:14px"></div>
@@ -85,6 +87,7 @@ label{font-size:12px;font-weight:600;color:var(--mut);display:block;margin:12px 
 <section id="s5"><h2>Review &amp; export</h2><div class="grid"><div><div class="phone" style="border-width:8px"><video id="prevV" controls playsinline controlsList="nodownload" style="position:absolute;inset:0;width:100%;height:100%;max-height:none;border-radius:0;object-fit:cover"></video></div><p class="prog" id="planSum" style="text-align:center"></p></div>
 <div><label>On-screen text (start s · end s · text)</label><div id="ovls"></div><button class="btn ghost" id="rerBtn" style="margin-top:8px">↻ Re-render with edits</button><div class="prog" id="rerStat"></div>
 <label>Caption</label><textarea id="caption" rows="6"></textarea><label>Hashtags</label><textarea id="tags" rows="2"></textarea>
+<label class="consent"><input type="checkbox" id="capOn"><span>Show on-screen captions (salon name and booking line stay off the video)</span></label>
 <label class="consent"><input type="checkbox" id="noMusic"><span>Export without background music (same cuts and timing)</span></label>
 <label class="consent"><input type="checkbox" id="consent"><span id="consentTxt">The client agreed to be featured online.</span></label>
 <div class="row" style="margin-top:14px"><button class="btn rose" id="expBtn" disabled>⬇ Export MP4</button><button class="btn ghost" id="copyBtn">Copy caption &amp; hashtags</button></div>
@@ -100,18 +103,20 @@ function toast(m){$('toast').textContent=m;$('toast').style.display='block';setT
 function go(n){document.querySelectorAll('section').forEach((s,i)=>s.classList.toggle('on',i==n));document.querySelectorAll('#steps span').forEach((s,i)=>s.classList.toggle('on',i<=n&&n<6));
  $('steps').style.display=n==6?'none':'';if(n==1)drawShots();if(n==2)drawSlots();if(n==3)drawQC();if(n==5)drawReview();if(n==6)drawReels();window.scrollTo(0,0)}
 // profile persistence
-const PF=['stylist','city','services','booking','language','brandNotes','style','mood','music'];
+const PF=['stylist','stylist_handle','city','services','booking','language','brandNotes','style','mood','music','captionsOn'];
 const pk=()=>'salonreel:profile:'+($('salon').value.trim().toLowerCase()||'default');
 function loadProfile(){let p={};try{p=JSON.parse(localStorage.getItem(pk())||'{}')}catch(e){}PF.forEach(k=>{if(p[k]!=null)$(k).value=p[k]})}
 function saveProfile(){const p={};PF.forEach(k=>p[k]=$(k).value);localStorage.setItem(pk(),JSON.stringify(p));localStorage.setItem('salonreel:last',$('salon').value)}
 api('/api/studio/config').then(c=>{C=c;$('style').innerHTML=c.styles.map(s=>`<option>${s}</option>`).join('');$('mood').innerHTML=c.moods.map(s=>`<option>${s}</option>`).join('');
- {const g={};c.tracks.forEach(t=>(g[t.moodLabel||'Other']=g[t.moodLabel||'Other']||[]).push(t));$('music').innerHTML=Object.entries(g).map(([m,ts])=>m=='No music'||m=='none'?ts.map(t=>`<option value="${t.id}">No music</option>`).join(''):`<optgroup label="${esc(m)}">${ts.map(t=>`<option value="${t.id}"${t.id==c.defaultTrack?' selected':''}>${esc(t.name||t.label)} · ${t.bpm} bpm</option>`).join('')}</optgroup>`).join('')}$('consentTxt').textContent=c.consent;
+ function fillMusic(){const mood=($('mood')&&$('mood').value||'Luxe').toLowerCase();const tracks=(C.tracks||[]).filter(t=>t.id);const none=tracks.filter(t=>t.id=='none');const match=tracks.filter(t=>t.id!='none'&&(t.moods||[]).map(x=>String(x).toLowerCase()).includes(mood));const rest=tracks.filter(t=>t.id!='none'&&!match.includes(t));const opt=(t,label)=>`<option value="${t.id}"${t.id==C.defaultTrack?' selected':''}>${esc(label||t.name||t.label)}${t.bpm?' · '+t.bpm+' bpm':''}</option>`;$('music').innerHTML=(none.map(t=>`<option value="none">No music</option>`).join('')+(match.length?`<optgroup label="Matches ${esc($('mood').value||'Luxe')}">${match.map(t=>opt(t,(t.name||t.label)+' · Matches '+($('mood').value||'Luxe'))).join('')}</optgroup>`:'')+(rest.length?`<optgroup label="Other tracks">${rest.map(t=>opt(t)).join('')}</optgroup>`:''))}
+ fillMusic();if($('mood'))$('mood').addEventListener('change',fillMusic);$('consentTxt').textContent=c.consent;
  if(localStorage.getItem('salonreel:last'))$('salon').value=localStorage.getItem('salonreel:last');loadProfile();
  const id=location.hash.slice(1);if(/^[a-z0-9]{12}$/.test(id))openProject(id)});
 $('salon').onchange=loadProfile;PF.forEach(k=>$(k).addEventListener('change',saveProfile));
-const profile=()=>({salon:$('salon').value.trim(),stylist:$('stylist').value.trim(),city:$('city').value.trim(),services:$('services').value.trim(),booking:$('booking').value.trim(),language:$('language').value,brandNotes:$('brandNotes').value.trim()});
+const profile=()=>({salon:$('salon').value.trim(),stylist:$('stylist').value.trim(),stylist_handle:$('stylist_handle').value.trim(),city:$('city').value.trim(),services:$('services').value.trim(),booking:$('booking').value.trim(),language:$('language').value,brandNotes:$('brandNotes').value.trim()});
 async function busyRun(btn,label,fn,errEl){const t=btn.textContent;btn.disabled=true;btn.textContent=label;$(errEl).textContent='';try{await fn()}catch(x){$(errEl).textContent=x.message}btn.disabled=false;btn.textContent=t}
-$('planBtn').onclick=()=>busyRun($('planBtn'),'Planning with '+(C.llmLive?'AI':'demo')+'…',async()=>{saveProfile();P=await api('/api/projects',{profile:profile(),style:$('style').value,mood:$('mood').value,music:$('music').value});location.hash=P.id;go(1)},'e0');
+$('booking').addEventListener('input',()=>{const n=$('booking').value.length;if($('bookingErr'))$('bookingErr').textContent=n>40?('Booking text must be 40 characters or fewer (got '+n+').'):'';});
+$('planBtn').onclick=()=>busyRun($('planBtn'),'Planning with '+(C.llmLive?'AI':'demo')+'…',async()=>{const b=$('booking').value;if(b.length>40){throw new Error('Booking text must be 40 characters or fewer (got '+b.length+').')}saveProfile();P=await api('/api/projects',{profile:profile(),style:$('style').value,mood:$('mood').value,music:$('music').value,captionsOn:$('captionsOn')&&$('captionsOn').checked});location.hash=P.id;go(1)},'e0');
 async function openProject(id){P=await api('/api/projects/'+id);location.hash=id;go(P.render?5:P.qc?3:Object.keys(P.clips||{}).length?2:1)}
 function drawShots(){$('concept').textContent=(P.plan.mode=='demo'?'[demo] ':'')+P.plan.concept;
  $('shots').innerHTML=P.plan.shots.map((s,i)=>`<div class=shot><h4>${i+1}. ${esc(s.name)} <span class="pill warn">${s.type} · ${s.target_s}s</span></h4><div class=m>📷 ${esc(s.framing)}</div><div class=m>💡 ${esc(s.tips)}</div></div>`).join('');
@@ -139,10 +144,10 @@ async function runEdit(extra){go(4);$('e4').textContent='';let p=0;const t=setIn
 $('editBtn').onclick=()=>runEdit({});
 function drawReview(){const e=P.edit;$('prevV').src=P.previewUrl;$('planSum').textContent=`${e.total}s · ${e.segments.length} clips · ${e.segments.map(s=>s.transition_in.type).slice(1).join(', ')} · ${e.track}`+(e.mode=='demo'?' · demo plan':'')+(P.qc_override?' · ⚠ QC said no finished haircut — you overrode it':'');
  $('ovls').innerHTML=e.overlays.map((o,i)=>`<div class=ovl><input type=number step=0.1 value="${o.start_s}" data-i=${i} data-k=start_s><input type=number step=0.1 value="${o.end_s}" data-i=${i} data-k=end_s><input value="${esc(o.text)}" data-i=${i} data-k=text maxlength=60></div>`).join('');
- $('caption').value=P.copy.caption;$('tags').value=P.copy.hashtags.join(' ');$('consent').checked=false;$('expBtn').disabled=true;$('noMusic').checked=P.render?.music===false}
+ $('caption').value=P.copy.caption;$('tags').value=P.copy.hashtags.join(' ');$('consent').checked=false;$('expBtn').disabled=true;$('noMusic').checked=P.render?.music===false;$('capOn').checked=!!P.captionsOn}
 $('consent').onchange=()=>$('expBtn').disabled=!$('consent').checked;
 const overlays=()=>{const o=P.edit.overlays.map(x=>({...x}));$('ovls').querySelectorAll('input').forEach(i=>o[i.dataset.i][i.dataset.k]=i.dataset.k=='text'?i.value:+i.value);return o};
-$('rerBtn').onclick=()=>busyRun($('rerBtn'),'Rendering…',async()=>{P=await api(`/api/projects/${P.id}/rerender`,{overlays:overlays(),caption:$('caption').value,hashtags:$('tags').value.split(/\s+/),music:!$('noMusic').checked});drawReview();toast('Re-rendered ✓')},'e5');
+$('rerBtn').onclick=()=>busyRun($('rerBtn'),'Rendering…',async()=>{P=await api(`/api/projects/${P.id}/rerender`,{overlays:overlays(),caption:$('caption').value,hashtags:$('tags').value.split(/\s+/),music:!$('noMusic').checked,captionsOn:$('capOn').checked});drawReview();toast('Re-rendered ✓')},'e5');
 $('expBtn').onclick=()=>busyRun($('expBtn'),'Preparing…',async()=>{if(!$('consent').checked)throw new Error('Please confirm client consent first.');
  const music=!$('noMusic').checked;if((P.render?.music!==false)!==music){$('expBtn').textContent=music?'Rendering with music…':'Rendering without music…';const c=$('consent').checked;P=await api(`/api/projects/${P.id}/rerender`,{music});drawReview();$('consent').checked=c;$('expBtn').disabled=false;$('noMusic').checked=!music}
  const r=await api(`/api/projects/${P.id}/export`,{consent:true,caption:$('caption').value,music});const a=document.createElement('a');a.href=r.download;a.download='salonreel.mp4';document.body.appendChild(a);a.click();a.remove();toast('Export ready ✓')},'e5');

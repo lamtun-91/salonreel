@@ -189,7 +189,7 @@ test('flag on: guardrails, approval gate, stub render with AI label, export cons
 // ---------- pure helpers ----------
 test('buildTwinAss wraps buildAss; salon name and AI stamp are optional overlays, off by default', () => {
   const args = { lines: [{ start_s: 0, end_s: 2, text: 'Hi' }], salon: 'Olya Atelier', duration: 30, tone: 'luxe' };
-  const base = P.buildAss(args), slates = [{ start_s: 0, end_s: 3, text: 'AI B-roll (stub)\nfoam' }];
+  const base = P.buildAss({ ...args, captionsOn: true, burnBrand: true, classic: true }), slates = [{ start_s: 0, end_s: 3, text: 'AI B-roll (stub)\nfoam' }];
   const off = A.buildTwinAss({ ...args, slates }), on = A.buildTwinAss({ ...args, slates, overlays: { brand: true, ai_label: true } });
   // every Hair Reveal line is kept except the brand (Twin restyles it, and only draws it when switched on)
   for (const line of base.trim().split('\n').filter(l => !l.startsWith('Style: Brand,') && !/^Dialogue: 0,[^,]+,[^,]+,Brand,/.test(l))) { assert.ok(off.includes(line), line); assert.ok(on.includes(line), line); }

@@ -252,7 +252,7 @@ const DEFAULT_OVERLAYS = Object.freeze({ brand: false, ai_label: false });
 const cleanOverlays = (o = {}, prev = DEFAULT_OVERLAYS) => ({ brand: typeof o.brand === 'boolean' ? o.brand : !!prev.brand, ai_label: typeof o.ai_label === 'boolean' ? o.ai_label : !!prev.ai_label });
 function buildTwinAss({ lines, salon, duration, tone, slates = [], solidCaptions = false, overlays = DEFAULT_OVERLAYS }) {
   const ov = cleanOverlays(overlays);
-  let a = P.buildAss({ lines, salon, duration, tone });
+  let a = P.buildAss({ lines, salon, duration, tone, captionsOn: true, burnBrand: true, classic: true });
   // Twin brand: bottom band, soft shadow only (the pill gives contrast on white clothing)
   a = a.replace(/\nStyle: Brand,[^\n]*/, `\nStyle: Brand,DejaVu Sans,${TWIN_BRAND_ZONE.size},&H00FFFFFF,&H00FFFFFF,&H00000000,&HA0000000,1,0,0,0,100,100,4,0,1,0,1,2,90,90,${1920 - TWIN_BRAND_ZONE.bottomY},1`);
   // live avatar footage is often a bright studio backdrop: make the caption box near-opaque so white text stays legible

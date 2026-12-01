@@ -8,6 +8,7 @@ const { Readable } = require('stream');
 
 const r2 = n => Math.round((+n || 0) * 100) / 100;
 const r1 = n => Math.round((+n || 0) * 10) / 10;
+const PRE = require('./render_presets');
 
 const TRANSITION_MAP = {
   cut: null,
@@ -105,7 +106,7 @@ function timelineLayout(segs) {
  * @param {Record<string,{top?:number,bottom?:number,left?:number,right?:number}>} [opts.crops] - QC letterbox crops per shot
  * @returns {{ edit: object, meta: object }}
  */
-function buildEditPayload({ edit, clips, clipUrls, musicUrl, profile = {}, crops = {} }) {
+function buildEditPayload({ edit, clips, clipUrls, musicUrl, profile = {}, crops = {}, captionsOn = false, mood, language } = {}) {
   const approximations = [];
   const segs = Array.isArray(edit.segments) ? edit.segments : [];
   if (segs.length < 1) throw new Error('edit plan has no segments');
@@ -141,6 +142,8 @@ function buildEditPayload({ edit, clips, clipUrls, musicUrl, profile = {}, crops
     const rate0 = Array.isArray(speedVal) ? (+speedVal[0]?.from || 1) : (speedVal || 1);
     const asset = { type: 'video', src, trim: r2(srcStart / rate0), volume: 0 };
     if (speedVal !== undefined) asset.speed = speedVal;
+    const grade = PRE.gradeFilter(mood || edit.mood);
+    if (grade?.shotstack) asset.filter = grade.shotstack;
     const k = crops[sg.shot_id];
     if (k && (k.top || k.bottom || k.left || k.right)) {
       asset.crop = Object.fromEntries(['top', 'bottom', 'left', 'right'].filter(x => k[x]).map(x => [x, r2(k[x])]));
@@ -162,49 +165,36 @@ function buildEditPayload({ edit, clips, clipUrls, musicUrl, profile = {}, crops
   approximations.push({ kind: 'timeline', detail: 'overlapping clips on stacked tracks; crossfade = opacity tween on the incoming clip; no fade-through-background' });
 
   const shadow = { offsetX: 0, offsetY: 3, blur: 10, color: '#000000', opacity: 0.75 };
-  const brandClips = [];
-  const salon = String(profile.salon || '').trim();
-  if (salon) {
-    const z = ZONES.brand;
-    brandClips.push({
-      asset: {
-        type: 'rich-text', text: salon.slice(0, 60),
-        font: { family: 'Roboto', size: z.size, weight: '700', color: '#ffffff' },
-        style: { letterSpacing: 3 },
-        stroke: { width: 2, color: '#000000', opacity: 0.6 }, shadow,
-        align: { horizontal: 'center', vertical: 'middle' },
-      },
-      start: 0, length: total, width: z.width, height: z.height,
-      position: 'center', offset: { x: 0, y: yOff(z.centerY) },
-    });
-  }
-
+  // Salon name and booking text are never burned in. Captions are opt-in.
   const captionClips = [];
-  const overlays = Array.isArray(edit.overlays) ? edit.overlays : [];
+  const on = captionsOn === true || edit.captionsOn === true;
+  const overlays = on && Array.isArray(edit.overlays) ? edit.overlays : [];
+  const pre = PRE.preset(mood || edit.mood);
+  const font = PRE.shotstackFont(mood || edit.mood, language || profile.language);
   for (const line of overlays) {
     const start = r2(Math.max(0, +line.start_s || 0));
     const end = r2(Math.min(total, +line.end_s || start + 1));
     const len = r2(Math.max(0.5, end - start));
     if (start >= total) continue;
     const z = ZONES.caption;
+    const asset = {
+      type: 'rich-text', text: String(line.text || '').slice(0, 80),
+      font: { family: font.family, size: z.size, weight: String(pre.font_weight || '700'), color: pre.color },
+      align: { horizontal: 'center', vertical: 'middle' },
+    };
+    if (pre.shadow) { asset.stroke = { width: 1, color: '#000000', opacity: 0.4 }; asset.shadow = shadow; }
+    if (pre.background) asset.background = { color: pre.background, opacity: 1, borderRadius: 24, wrap: true, padding: 20 };
+    const trans = pre.animation === 'cut' ? undefined : { in: pre.animation === 'pop' ? 'slideUp' : 'fade', out: 'fade' };
     captionClips.push({
-      asset: {
-        type: 'rich-text', text: String(line.text || '').slice(0, 80),
-        font: { family: 'Roboto', size: z.size, weight: '700', color: '#ffffff' },
-        stroke: { width: 1, color: '#000000', opacity: 0.5 }, shadow,
-        background: { color: '#000000', opacity: 0.55, borderRadius: 18, wrap: true, padding: 22 },
-        align: { horizontal: 'center', vertical: 'middle' },
-      },
-      start, length: Math.min(len, r2(total - start)), width: z.width, height: z.height,
+      asset, start, length: Math.min(len, r2(total - start)), width: z.width, height: z.height,
       position: 'center', offset: { x: r2(z.x / 1080), y: yOff(z.centerY) },
-      transition: { in: 'fade', out: 'fade' },
+      ...(trans ? { transition: trans } : {}),
     });
   }
 
   // Shotstack: first track renders on top. Text, then video clips with the latest clip highest so it crossfades in over the previous one.
   const tracks = [];
   if (captionClips.length) tracks.push({ clips: captionClips });
-  if (brandClips.length) tracks.push({ clips: brandClips });
   for (let i = videoClips.length - 1; i >= 0; i--) tracks.push({ clips: [videoClips[i]] });
 
   if (musicUrl) {

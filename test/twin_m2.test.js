@@ -217,11 +217,14 @@ test('m2 layout: optional brand pill (bottom band) and AI stamp (top safe area) 
   assert.deepEqual(A.cleanOverlays({}), { brand: false, ai_label: false }); assert.deepEqual(A.cleanOverlays({ brand: 'x' }), { brand: false, ai_label: false });
   assert.equal(A.PRODUCT_META.render_in_avatar, false);
 });
-test('m2 brand: Hair Reveal brand/caption overlay params are unchanged', () => {
+test('m2 brand: Hair Reveal caption zone is unchanged and the default render burns in no text', () => {
   const h = s => require('crypto').createHash('sha256').update(s).digest('hex');
   const inp = { lines: [{ start_s: 0.5, end_s: 3.2, text: 'Fresh bob, soft ends' }, { start_s: 3.5, end_s: 7, text: 'Book at Olya Atelier' }], salon: 'Olya Atelier', duration: 18 };
-  assert.equal(h(P.buildAss({ ...inp, tone: 'clean' })), '7e002281237f18bc5fe187bc6cfb34915c0bb38b546c475f41922792d581a4e8');
-  assert.equal(h(P.buildAss({ ...inp, tone: 'luxe' })), 'f18251a2853e1bb76f0d182ddf2350cfa8b5bd37ea921b275629c0a1f80c3ef5');
+  const off = P.buildAss({ ...inp, tone: 'luxe' });
+  assert.doesNotMatch(off, /Olya Atelier/);
+  assert.doesNotMatch(off, /Dialogue:.*,(Brand|Cap),/);
+  assert.equal(h(P.buildAss({ ...inp, tone: 'clean' })), '4e635f0fb65259a95dd895e4a7549031b10aeeaffc453c3b824a07fc58dea4ce');
+  assert.equal(h(off), '4e635f0fb65259a95dd895e4a7549031b10aeeaffc453c3b824a07fc58dea4ce');
   assert.deepEqual(P.BRAND_ZONE, { topY: 285, size: 46 });
   assert.deepEqual(P.CAPTION_ZONE, { bottomY: 1230, size: 66, marginL: 90, marginR: 160 });
   assert.deepEqual(require('../shotstack').ZONES, { brand: { centerY: 320, height: 90, width: 760, size: 44 }, caption: { centerY: 1110, height: 240, width: 860, size: 60, x: -30 } });

@@ -47,7 +47,7 @@ test('(b) reveal clips never play below 1.0x; the planner is told so', () => {
   assert.equal(rev.shot_id, 's5'); assert.ok(rev.speed >= 1); assert.ok(!rev.ramp_to || rev.ramp_to >= 1);
   assert.equal(e.reveal_speed_clamped[0].speed, 0.6);
   assert.ok(e.segments.every(s => sixShots.find(x => x.id === s.shot_id).type !== 'reveal' || s.speed >= 1));
-  assert.match(S.editPrompt({ shots: sixShots, clips: sixClips, qc: sixQC, mood: 'Luxe', music: 'house-reveal', style: 'Reveal-only' }), /never slow-mo/);
+  assert.match(S.editPrompt({ shots: sixShots, clips: sixClips, qc: sixQC, mood: 'Luxe', music: 'house-reveal', style: 'Reveal-only' }), /Never put a reveal clip below speed 1\.0/);
 });
 
 test('(c) captions get each clip speed; server strips speed claims that contradict it', () => {
