@@ -235,9 +235,14 @@ module.exports = ({ app, llm, parseJSON, run, probe, cfg, TRACKS, D, id, wrap })
     // audio trim lands on video-frame steps and AAC priming adds ~23ms, which put the drop 23-38ms late; a pre-cut WAV has neither.
     let musicUrl = null, musicBed = null;
     if (p.musicOn !== false && e.track !== 'none') {
-      const local = MUSIC.fileFor(e.track); if (!local) throw new Error('music file missing for track ' + e.track);
+      let track = e.track, local = MUSIC.fileFor(track);
+      if (!local && MUSIC.source() === 'epidemic' && track) {
+        try { local = await ES.ensureCached(track); }
+        catch (err) { console.error('epidemic cache failed, falling back to Mixkit', err.code || err.message); local = MUSIC.fileFor(MUSIC.DEFAULT); track = MUSIC.DEFAULT; }
+      }
+      if (!local) throw new Error('music file missing for track ' + track);
       const ms = Math.max(0, +e.music_start_s || 0), len = Math.round((e.total + 0.5) * 1000) / 1000;
-      const tag = crypto.createHash('md5').update(JSON.stringify([e.track, ms, len])).digest('hex').slice(0, 10);
+      const tag = crypto.createHash('md5').update(JSON.stringify([track, ms, len])).digest('hex').slice(0, 10);
       const bed = path.join(cache(p.id), `bed_${tag}.wav`), key = `projects/${p.id}/music/bed_${tag}.wav`;
       if (!(await st.exists(key).catch(() => false))) {
         await run('ffmpeg', ['-y', '-i', local, '-ss', ms.toFixed(3), '-t', len.toFixed(3), '-ac', '2', '-ar', '44100', '-c:a', 'pcm_s16le', bed]);

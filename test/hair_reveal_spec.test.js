@@ -338,3 +338,29 @@ test('epidemic errors fall back to Mixkit (default track file still resolves)', 
     if (prev == null) delete process.env.MUSIC_SOURCE; else process.env.MUSIC_SOURCE = prev;
   }
 });
+
+test('shortlist pin drops match the beat-sync energy values', () => {
+  const sl = require('../epidemic_shortlists.json').shortlists;
+  const pins = {
+    'ca634078-c15b-3e2f-b806-6931bc1c394d': 11.32,
+    'd962e139-ced7-43fb-a208-0739dde7a58f': 47.8,
+    '0b964bf5-f69c-4b5e-bb32-98a5f111a0b3': 20.68
+  };
+  const found = {};
+  for (const obj of Object.values(sl)) {
+    for (const t of obj.tracks || []) if (pins[t.id] != null) found[t.id] = t.drop_s;
+  }
+  for (const [id, drop] of Object.entries(pins)) {
+    assert.equal(found[id], drop, id);
+  }
+});
+
+test('Shotstack render path caches Epidemic audio or falls back to Mixkit', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'routes_studio.js'), 'utf8');
+  const start = src.indexOf('async function renderWithShotstack');
+  const end = src.indexOf('async function ', start + 10);
+  const body = src.slice(start, end > start ? end : undefined);
+  assert.ok(body.includes('ES.ensureCached'), 'Shotstack must call ensureCached, not only fileFor');
+  assert.ok(body.includes('falling back to Mixkit'), 'Shotstack must Mixkit-fallback when Epidemic errors');
+  assert.ok(body.includes('bed_') && body.includes('pcm_s16le'), 'pre-cut WAV bed for beat-accurate Shotstack timing stays in place');
+});
