@@ -36,7 +36,7 @@ MOOD RULES ({{mood}})
 - Camera: {{camera_moves}}
 - Filming tips should match this mood: {{tip_style}}
 - Script voice: {{voice}}
-
+{{service_rules_block}}
 CONTENT RULES
 - Write shot names, framing, tips and script lines in {{language}}.
 - Use the brand notes for tone. Make no claims, prices or offers not given above.

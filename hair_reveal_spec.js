@@ -137,6 +137,119 @@ async function localizeViaLlm(language, llm) {
   return { language: lang, stock, booking, source: 'llm' };
 }
 
+
+// Map listed brand services to suggested shots. Unknown or empty services add no extra prompt rule.
+const SERVICE_ALIASES = {
+  color: 'color', coloring: 'color', colour: 'color', colouring: 'color',
+  balayage: 'balayage',
+  highlights: 'highlights', highlight: 'highlights',
+  cut: 'cut', haircut: 'cut', cuts: 'cut', haircuts: 'cut',
+  blowout: 'blowout', 'blow-out': 'blowout', blowdry: 'blowout', 'blow-dry': 'blowout', 'blow dry': 'blowout',
+  styling: 'styling', style: 'styling',
+  extensions: 'extensions', extension: 'extensions'
+};
+const SERVICE_REVEAL_HOW = {
+  color: 'Show the finished color in window light so the color reads.',
+  balayage: 'Show the painted dimension in window light so the color reads.',
+  highlights: 'Show the highlight dimension in window light so the color reads.',
+  cut: 'Show the finished cut line and shape clearly, with natural movement.',
+  blowout: 'Show the finished, moved-through shape.',
+  styling: 'Show the finished style in motion.',
+  extensions: 'Show the blended length in motion.'
+};
+const SERVICE_SHOTS = {
+  color: [
+    { type: 'color', name: 'Color application', framing: 'Hands applying color or laying foils, close enough to see the placement' },
+    { type: 'color', name: 'Processing or rinse', framing: 'Color processing at the bowl or a rinse, mid-shot' },
+    { type: 'detail', name: 'Color in the light', framing: 'Close detail of the finished color in soft window light so the tone and dimension read' },
+    { type: 'reveal', name: 'Color reveal', framing: 'Front-facing reveal in window light so the finished color reads clearly' }
+  ],
+  balayage: [
+    { type: 'color', name: 'Balayage painting', framing: 'Hand-painting or foil work on a section, close-up of the placement' },
+    { type: 'detail', name: 'Balayage melt', framing: 'Close detail of the melt and dimension in window light so the color reads' },
+    { type: 'reveal', name: 'Balayage reveal', framing: 'Front-facing reveal in window light so the painted dimension reads' }
+  ],
+  highlights: [
+    { type: 'color', name: 'Highlight foils', framing: 'Foils or highlight placement, close enough to see the pattern' },
+    { type: 'detail', name: 'Highlight dimension', framing: 'Close detail of the highlight dimension in window light so the color reads' },
+    { type: 'reveal', name: 'Highlight reveal', framing: 'Front-facing reveal in window light so the highlights read clearly' }
+  ],
+  cut: [
+    { type: 'sectioning', name: 'Sectioning', framing: 'Clean sections being combed and clipped, over-the-shoulder or overhead' },
+    { type: 'cutting', name: 'Scissor detail', framing: 'Tight close-up of scissors cutting a section, hands and hair in frame' },
+    { type: 'styling', name: 'Movement shake-out', framing: 'The finished cut shaken or flipped once so the line and movement show' },
+    { type: 'reveal', name: 'Cut reveal', framing: 'Front-facing reveal that shows the finished cut line and shape' }
+  ],
+  blowout: [
+    { type: 'blowdry', name: 'Blowout', framing: 'Dryer and brush shaping the hair, mid-shot from the side' },
+    { type: 'styling', name: 'Finished blowout', framing: 'The set shape moving as the client turns, mid-shot' },
+    { type: 'reveal', name: 'Blowout reveal', framing: 'Front-facing reveal of the finished, moved-through shape' }
+  ],
+  styling: [
+    { type: 'styling', name: 'Styling pass', framing: 'Hands finishing the shape, mid-shot, hair in motion' },
+    { type: 'detail', name: 'Finished texture', framing: 'Close detail of the finished texture and shape' },
+    { type: 'reveal', name: 'Style reveal', framing: 'Front-facing reveal of the finished style in motion' }
+  ],
+  extensions: [
+    { type: 'styling', name: 'Extension placement', framing: 'Close-up of extensions being placed or blended into the natural hair' },
+    { type: 'detail', name: 'Blend and length', framing: 'The join and added length in a close side view' },
+    { type: 'reveal', name: 'Extensions reveal', framing: 'Front-facing reveal of the blended length in motion' }
+  ]
+};
+
+function parseServices(services) {
+  return String(services || '').split(/\s*(?:,|\/|&|\band\b)\s*/i).map(s => s.trim()).filter(Boolean);
+}
+function normalizeServiceKey(name) {
+  const k = String(name || '').toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!k) return null;
+  if (SERVICE_ALIASES[k]) return SERVICE_ALIASES[k];
+  for (const w of k.split(' ')) if (SERVICE_ALIASES[w]) return SERVICE_ALIASES[w];
+  return null;
+}
+function knownServices(services) {
+  const out = [], seen = new Set();
+  for (const raw of parseServices(services)) {
+    const key = normalizeServiceKey(raw);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push({ raw, key });
+  }
+  return out;
+}
+function suggestedShotsFor(key, style) {
+  const allowed = new Set(styleTypes(style));
+  return (SERVICE_SHOTS[key] || []).filter(s => allowed.has(s.type));
+}
+function formatServiceShots(entries, style) {
+  return entries.map(({ raw, key }) => {
+    const shots = suggestedShotsFor(key, style);
+    const body = shots.length
+      ? shots.map(s => `${s.name} (${s.type}): ${s.framing}`).join('; ')
+      : 'shape one allowed shot around this service';
+    return `- ${raw}: ${body}`;
+  }).join('\n');
+}
+function revealHowFor(entries) {
+  return entries.map(e => SERVICE_REVEAL_HOW[e.key]).filter(Boolean).join(' ');
+}
+function serviceRulesBlock({ services, style, allowed_types }) {
+  const entries = knownServices(services);
+  if (!entries.length) return { known: false, service_shots: '', service_rules_block: '', services_listed: '' };
+  const service_shots = formatServiceShots(entries, style);
+  const listed = entries.map(e => e.raw).join(', ');
+  const block = [
+    'SERVICE RULES',
+    `- Build the non-reveal shots around the listed services: ${listed}.`,
+    `- Include at least one shot for each of those services, up to the mood's shot count. Do not exceed the shot count. If there are more services than non-reveal slots, cover the first-listed services first.`,
+    `- Show the listed services off in the hero reveal. ${revealHowFor(entries)}`,
+    `- Use only allowed types (${allowed_types}). If the style is Reveal-only, keep every non-reveal shot as a finished-look type and let the service shape the framing; do not add process shots.`,
+    '- Suggested shots for this style:',
+    service_shots
+  ].join('\n');
+  return { known: true, service_shots, service_rules_block: '\n' + block + '\n', services_listed: listed, entries };
+}
+
 function musicLine({ track, bpm, mood }) {
   if (!track || track === 'none') {
     const d = moodDefaultBpm(mood);
@@ -152,6 +265,8 @@ function shotPromptVars({ profile: p = {}, style, mood, music, bpm }) {
   const targets = target_s_values(mood, trackBpm);
   const types = styleTypes(style);
   const booking = bookingText(p);
+  const allowed_types = types.map(t => JSON.stringify(t)).join(', ');
+  const svc = serviceRulesBlock({ services: p.services, style, allowed_types });
   return {
     salon_name: p.salon || '-', stylist_name: p.stylist || '-', services: p.services || '-', city: p.city || '-',
     language: p.language || 'English', brand_notes: p.brandNotes || '-', style, mood,
@@ -162,8 +277,9 @@ function shotPromptVars({ profile: p = {}, style, mood, music, bpm }) {
     target_s_values: targets.join(', '), reveal_max_s: m.reveal_max_s,
     camera_moves: m.camera_moves, tip_style: m.tip_style, voice: m.voice,
     example_type: types.find(t => t !== 'reveal'), example_target_s: example_target_s(targets),
-    allowed_types: types.map(t => JSON.stringify(t)).join(', '), booking_text: booking,
-    bar_s: bar_s(trackBpm), bpm: trackBpm, mood_default_bpm: m.default_bpm
+    allowed_types, booking_text: booking,
+    bar_s: bar_s(trackBpm), bpm: trackBpm, mood_default_bpm: m.default_bpm,
+    service_shots: svc.service_shots, service_rules_block: svc.service_rules_block, services_listed: svc.services_listed
   };
 }
 
@@ -298,5 +414,6 @@ module.exports = {
   normStyle, normMood, normLang, styleTypes, fallbackType, moodOf, moodDefaultBpm, revealMax,
   bar_s, target_s_values, example_target_s, defaultBooking, bookingText, assertBooking, hairSuffix,
   stockFill, localizeViaLlm, musicLine, shotPromptVars, fillShotTemplate, trimLongestNonReveal, shotCountFor,
+  SERVICE_ALIASES, SERVICE_SHOTS, parseServices, normalizeServiceKey, knownServices, suggestedShotsFor, serviceRulesBlock,
   applyMoodEdit, checkMinimums, serviceTags, countEmoji, capEmoji, normalizeHandle
 };
