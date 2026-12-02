@@ -54,8 +54,8 @@ module.exports = ({ app, llm, parseJSON, run, probe, cfg, TRACKS, D, id, wrap })
     await new Promise((res, rej) => q.pipe(fs.createWriteStream(f)).on('finish', res).on('error', rej)); s.json({ ok: true }); }));
   app.get('/api/local/get', wrap(async (q, s) => { const k = st.verifyLocal(q.query, 'get'); if (q.query.dl) s.attachment(q.query.dl); s.sendFile(st.lp(k)); }));
 
-  app.get('/api/studio/config', (q, s) => { const rp = SS.resolveProvider(); s.json({ storage: st.R2 ? 'r2' : 'local', llmLive: live(), provider: cfg().provider, renderProvider: rp.provider, renderProviderReason: rp.reason, styles: S.STYLES, moods: S.MOODS,
-    tracks: MUSIC.listTracks(), defaultTrack: MUSIC.defaultTrack(), defaultTracks: MUSIC.defaultTracks(), musicSource: MUSIC.source(), epidemicKeyPresent: require('./epidemic_client').hasKey(), consent: CONSENT, bookingMax: SPEC.BOOKING_MAX }); });
+  app.get('/api/studio/config', wrap(async (q, s) => { const rp = SS.resolveProvider(); s.json({ storage: st.R2 ? 'r2' : 'local', llmLive: live(), provider: cfg().provider, renderProvider: rp.provider, renderProviderReason: rp.reason, styles: S.STYLES, moods: S.MOODS,
+    tracks: await MP.annotateTracks(MUSIC.listTracks(), { storage: st }), defaultTrack: MUSIC.defaultTrack(), defaultTracks: MUSIC.defaultTracks(), musicSource: MUSIC.source(), epidemicKeyPresent: require('./epidemic_client').hasKey(), consent: CONSENT, bookingMax: SPEC.BOOKING_MAX }); }));
   MP.attach(app, { wrap, storage: st });
 
   // My Reels

@@ -85,4 +85,21 @@ async function putOpsJSON(key, obj, etag) { // etag null => create only if absen
   if ((etag || null) !== cur) throw new PreconditionFailed();
   fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, body); return hash(body);
 }
-module.exports = { getOpsJSON, putOpsJSON, PreconditionFailed, safeKey, R2, presignPut, presignGet, verifyLocal, putFile, getFile, exists, putJSON, getJSON, listProjectIds, ensureCors, LOCAL, lp };
+// Conditional JSON for any safeKey (preview credit ledger, etc.). Same If-Match semantics as putOpsJSON.
+async function getJSONEtag(key) {
+  safeKey(key);
+  if (R2) { try { const o = await s3.send(new cmd.GetObjectCommand({ Bucket, Key: key })); return { data: JSON.parse(await o.Body.transformToString()), etag: o.ETag }; }
+    catch (e) { if (e.name === 'NoSuchKey' || e.$metadata?.httpStatusCode === 404) return { data: null, etag: null }; throw e; } }
+  const f = lp(key); if (!fs.existsSync(f)) return { data: null, etag: null };
+  const b = fs.readFileSync(f, 'utf8'); return { data: JSON.parse(b), etag: hash(b) };
+}
+async function putJSONIfMatch(key, obj, etag) { // etag null => create only if absent
+  safeKey(key); const body = JSON.stringify(obj, null, 2);
+  if (R2) { try { const r = await s3.send(new cmd.PutObjectCommand({ Bucket, Key: key, Body: body, ContentType: 'application/json', ...(etag ? { IfMatch: etag } : { IfNoneMatch: '*' }) })); return r.ETag; }
+    catch (e) { const c = e.$metadata?.httpStatusCode; if (c === 412 || c === 409 || e.name === 'PreconditionFailed') throw new PreconditionFailed(); throw e; } }
+  const f = lp(key); const cur = fs.existsSync(f) ? hash(fs.readFileSync(f, 'utf8')) : null;
+  if ((etag || null) !== cur) throw new PreconditionFailed();
+  fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, body); return hash(body);
+}
+
+module.exports = { getOpsJSON, putOpsJSON, getJSONEtag, putJSONIfMatch, PreconditionFailed, safeKey, R2, presignPut, presignGet, verifyLocal, putFile, getFile, exists, putJSON, getJSON, listProjectIds, ensureCors, LOCAL, lp };
