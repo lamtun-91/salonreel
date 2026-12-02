@@ -118,6 +118,10 @@ fetch('/api/twin/config').then(r => r.ok ? r.json() : null).catch(() => null).th
   C = c; $('stubBanner').hidden = !c.stub;
   $('mood').innerHTML = c.moods.map(m => `<option>${esc(m)}</option>`).join('');
   $('music').innerHTML = c.tracks.map(t => `<option value="${t.id}"${t.id == c.defaultTrack ? ' selected' : ''}>${t.id == 'none' ? 'No music' : esc((t.name || t.label) + (t.bpm ? ' · ' + t.bpm + ' bpm' : ''))}</option>`).join('');
+  function stopMusicPreview(){const a=$('musicPreviewAudio'),b=$('musicPreview');if(a){a.pause();a.removeAttribute('src');try{a.load()}catch(e){}}if(b){b.textContent='▶';b.classList.remove('playing');b.setAttribute('aria-label','Play music preview')}}
+  function syncMusicPreview(){stopMusicPreview();const b=$('musicPreview'),id=$('music')&&$('music').value;if(b)b.hidden=!id||id==='none'}
+  function bindMusicPreview(){const b=$('musicPreview'),a=$('musicPreviewAudio');if(!b||!a)return;b.addEventListener('click',()=>{if(b.hidden)return;if(a.src&&!a.paused){stopMusicPreview();return}const id=$('music').value;if(!id||id==='none')return;a.src='/api/music/preview/'+encodeURIComponent(id);const p=a.play();b.textContent='■';b.classList.add('playing');b.setAttribute('aria-label','Stop music preview');if(p&&p.then)p.catch(()=>{stopMusicPreview()})});a.addEventListener('ended',stopMusicPreview);a.addEventListener('error',stopMusicPreview);$('music').addEventListener('change',syncMusicPreview);if($('mood'))$('mood').addEventListener('change',()=>{stopMusicPreview();syncMusicPreview()})}
+  syncMusicPreview();bindMusicPreview();
   $('consentTxt').textContent = c.consent; $('igaTxt').textContent = c.igAiLabelReminder;
   const pid = new URLSearchParams(location.search).get('project');
   if (/^[a-z0-9]{12}$/.test(pid || '')) { try { P = await api('/api/twin/projects/' + pid); SEL = P.avatar_id; TPL = P.template; $('prompt').value = P.inputs.prompt; $('salon').value = P.profile.salon; $('mood').value = P.inputs.mood; $('music').value = P.inputs.music; drawProd();

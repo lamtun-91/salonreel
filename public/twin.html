@@ -12,6 +12,7 @@ main{max-width:920px;margin:0 auto 40px;padding:0 18px}section{display:none;back
 h2{font-family:'Playfair Display',serif;margin:0 0 4px;font-size:26px}.s{color:var(--mut);font-size:14px;margin:0 0 16px}
 label{display:block;font-size:13px;font-weight:600;margin:14px 0 6px}input,select,textarea{width:100%;font:inherit;font-size:14px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:#fff}
 .btn{font:inherit;font-weight:600;font-size:14px;border:0;border-radius:30px;padding:12px 20px;cursor:pointer;background:var(--ink);color:#fff}.btn.rose{background:var(--rose)}.btn.ghost{background:#fff;color:var(--ink);border:1px solid var(--line)}.btn:disabled{opacity:.45;cursor:not-allowed}.btn.sm{padding:6px 11px;font-size:12px}
+.music-row{display:flex;gap:8px;align-items:center}.music-row select{flex:1}.playbtn{flex:none;width:44px;height:44px;border:1px solid var(--line);border-radius:12px;background:#fff;color:var(--ink);font-size:15px;cursor:pointer;padding:0;line-height:1}.playbtn[hidden]{display:none}.playbtn.playing{background:var(--ink);color:#fff;border-color:var(--ink)}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.two{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}@media(max-width:720px){.two{grid-template-columns:1fr}}
 .lib{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:14px}
 .av{border:2px solid var(--line);border-radius:18px;overflow:hidden;background:#fff;cursor:pointer;position:relative;transition:.15s}.av.sel{border-color:var(--rose);box-shadow:0 0 0 3px #c8768a33}.av.dis{cursor:default}.av.dis .th{filter:grayscale(.7) opacity(.6)}
@@ -48,7 +49,7 @@ footer{text-align:center;font-size:11px;color:var(--mut);padding:10px 0 30px}foo
 <div class="tpls" id="tpls"></div>
 <label>Your brief</label><textarea id="prompt" rows="3"></textarea>
 <div class="two"><div><label>Salon name</label><input id="salon" value="Olya Atelier"></div><div><label>Mood</label><select id="mood"></select></div>
-<div><label>Music</label><select id="music"></select></div><div><label>Language</label><select id="language"><option>English</option><option>Spanish</option><option>French</option><option>Vietnamese</option><option>Portuguese</option><option>German</option><option>Italian</option></select></div></div>
+<div><label>Music</label><div class="music-row"><select id="music"></select><button type="button" class="playbtn" id="musicPreview" aria-label="Play music preview" hidden>▶</button></div></div><audio id="musicPreviewAudio" playsinline preload="none"></audio><div><label>Language</label><select id="language"><option>English</option><option>Spanish</option><option>French</option><option>Vietnamese</option><option>Portuguese</option><option>German</option><option>Italian</option></select></div></div>
 <p class="note">AI twin reels are for talking-to-camera content. To show a client's hair result, use Hair Reveal with real footage.</p>
 <div class="err" id="e1"></div><div class="row" style="margin-top:18px"><button class="btn ghost" onclick="go(0)">← Avatar</button><button class="btn rose" id="briefBtn">Next: product photo →</button></div></section>
 

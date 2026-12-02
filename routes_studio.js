@@ -5,6 +5,7 @@ const MASTER = require('./master');
 const SPEC = require('./hair_reveal_spec');
 const PRE = require('./render_presets');
 const ES = require('./epidemic_music');
+const MP = require('./music_preview');
 const CONSENT = 'The client agreed to be featured online.';
 const P_outDur = sg => Math.round(SS.segmentTimelineDuration(sg) * 1000) / 1000;
 
@@ -55,6 +56,7 @@ module.exports = ({ app, llm, parseJSON, run, probe, cfg, TRACKS, D, id, wrap })
 
   app.get('/api/studio/config', (q, s) => { const rp = SS.resolveProvider(); s.json({ storage: st.R2 ? 'r2' : 'local', llmLive: live(), provider: cfg().provider, renderProvider: rp.provider, renderProviderReason: rp.reason, styles: S.STYLES, moods: S.MOODS,
     tracks: MUSIC.listTracks(), defaultTrack: MUSIC.defaultTrack(), defaultTracks: MUSIC.defaultTracks(), musicSource: MUSIC.source(), epidemicKeyPresent: require('./epidemic_client').hasKey(), consent: CONSENT, bookingMax: SPEC.BOOKING_MAX }); });
+  MP.attach(app, { wrap, storage: st });
 
   // My Reels
   app.get('/api/projects', wrap(async (q, s) => {
