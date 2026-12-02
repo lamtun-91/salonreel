@@ -182,6 +182,9 @@ function cleanFlags(c, issues, duration) {
   for (const f of (Array.isArray(c.flags) ? c.flags : [])) {
     const kind = ['letterbox', 'text_overlay', 'blur', 'other'].includes(f.kind) ? f.kind : 'other';
     let a = clamp(f.start_s, 0, duration), b = clamp(f.end_s == null ? duration : f.end_s, 0, duration); if (b < a) [a, b] = [b, a];
+    if (b - a < 0.1) { // QC samples 3 frames; a zero-length flag is the sampled instant, not "no range"
+      const mid = (a + b) / 2; a = clamp(mid - 0.5, 0, duration); b = clamp(mid + 0.5, 0, duration);
+    }
     if (b - a >= 0.1) out.push({ kind, start_s: r2(a), end_s: r2(b), source: 'qc' });
   }
   // an issue that names text/bars without a time range counts for the whole clip (QC only samples 3 frames)
@@ -232,6 +235,41 @@ function analyzeBars(buf, W, H, n) {
   const crop = { top: r2(Math.max(flat.top, top)), bottom: r2(Math.max(flat.bottom, bottom)) };
   return crop.top || crop.bottom ? { ...crop, method: top || bottom ? 'seam' : 'flat' } : null;
 }
+// Pillarbox / side-bar detection: the column-wise counterpart of analyzeBars (flat dark edges or a vertical seam).
+function barsFromCols(cols, { maxMean = 70, maxSd = 9, min = 0.02 } = {}) {
+  const n = cols.length, flat = r => r.mean <= maxMean && r.sd <= maxSd;
+  let l = 0; while (l < n && flat(cols[l])) l++;
+  let rgt = 0; while (rgt < n - l && flat(cols[n - 1 - rgt])) rgt++;
+  const left = l / n, right = rgt / n;
+  if (left + right > 0.6) return null;
+  const pad = 0.005, crop = { left: left >= min ? r2(left + pad) : 0, right: right >= min ? r2(right + pad) : 0 };
+  return crop.left || crop.right ? crop : null;
+}
+function analyzeSides(buf, W, H, n) {
+  const cols = [], frac = new Array(W).fill(1);
+  for (let x = 0; x < W; x++) { let m = 0, sd = 0;
+    for (let k = 0; k < n; k++) { let s1 = 0, s2 = 0; for (let y = 0; y < H; y++) { const v = buf[k * W * H + y * W + x]; s1 += v; s2 += v * v; }
+      const mu = s1 / H; m += mu; sd += Math.sqrt(Math.max(0, s2 / H - mu * mu)); }
+    cols.push({ mean: m / n, sd: sd / n }); }
+  for (let k = 0; k < n; k++) for (let x = 1; x < W - 1; x++) { let c = 0;
+    for (let y = 0; y < H; y++) { const i = k * W * H + y * W + x; if (Math.abs(buf[i + 1] - buf[i - 1]) > 10) c++; }
+    frac[x] = Math.min(frac[x], c / H); }
+  frac[0] = frac[W - 1] = 0;
+  const flat = barsFromCols(cols) || { left: 0, right: 0 };
+  let left = 0, right = 0;
+  for (let x = Math.floor(W * 0.02); x <= Math.floor(W * 0.35); x++) if (frac[x] >= 0.7) left = (x + 2) / W;
+  for (let x = Math.ceil(W * 0.98); x >= Math.ceil(W * 0.65); x--) if (frac[x] >= 0.7) right = 1 - (x - 1) / W;
+  const crop = { left: r2(Math.max(flat.left, left)), right: r2(Math.max(flat.right, right)) };
+  return crop.left || crop.right ? { ...crop, method: left || right ? 'seam' : 'flat' } : null;
+}
+function mergeBarCrops(tb, lr) {
+  const crop = { top: tb && tb.top || 0, bottom: tb && tb.bottom || 0, left: lr && lr.left || 0, right: lr && lr.right || 0 };
+  if (!(crop.top || crop.bottom || crop.left || crop.right)) return null;
+  if (tb && tb.method) crop.method = tb.method;
+  if (lr && lr.method) crop.side_method = lr.method;
+  return crop;
+}
+function qcModel(env = process.env) { return env.QC_MODEL || 'grok-4.5'; }
 function shortSummary(text, max = 90) {
   let s = String(text || '').trim().split(/(?<=[.!?])\s/)[0].trim();
   if (s.length > max) { s = s.slice(0, max).replace(/[\s,;:]+\S*$/, ''); s = s.replace(/[,;:]$/, '') + '…'; }
@@ -832,5 +870,5 @@ function haircutOverride(body, qc, now = new Date()) {
   return { gate: 'no_haircut', confirmed: true, statement: 'Salon owner confirmed the finished cut is clearly visible in the real footage.',
     reason: String(o.reason || '').slice(0, 300), by: String(o.by || 'salon owner').slice(0, 80), at: now.toISOString(), qc_overall: qc.overall || '' };
 }
-module.exports = { SPEC, styleTypes, shotPromptVars: SPEC.shotPromptVars, target_s_values: SPEC.target_s_values, addShot, DURATION, usableSeconds, durationPolicy, musicStart, TRANSITIONS, normTransition, PROCESS_TYPES, cleanFlags, avoidRanges, freeWindow, barsFromRows, analyzeBars, shortSummary, clipWindows, alignOverlays, captionFrameStamps, validateOverlays, xfadePlan, layout, haircutOverride, STYLES, MOODS, TRACK_BPM, shotPrompt, cleanShots, mockShots, splitPrompt, cleanSplit, mockSplit, qcPrompt, cleanQC, mockQC, gapReport,
+module.exports = { SPEC, styleTypes, shotPromptVars: SPEC.shotPromptVars, target_s_values: SPEC.target_s_values, addShot, DURATION, usableSeconds, durationPolicy, musicStart, TRANSITIONS, normTransition, PROCESS_TYPES, cleanFlags, avoidRanges, freeWindow, barsFromRows, barsFromCols, analyzeBars, analyzeSides, mergeBarCrops, qcModel, shortSummary, clipWindows, alignOverlays, captionFrameStamps, validateOverlays, xfadePlan, layout, haircutOverride, STYLES, MOODS, TRACK_BPM, shotPrompt, cleanShots, mockShots, splitPrompt, cleanSplit, mockSplit, qcPrompt, cleanQC, mockQC, gapReport,
   editPrompt, cleanEdit, mockEdit, breakdownFor, playbackOf, fixSpeedClaims, frameCeil, frameRound, framesOf, timeOf, FPS, segFilter, ffEsc, beatGrid, snapEditToBeats };

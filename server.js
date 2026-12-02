@@ -22,6 +22,7 @@ function cfg() {
     provider, llmLive: !!llmKey,
     igLive: !!(process.env.IG_ACCESS_TOKEN && process.env.IG_USER_ID && process.env.PUBLIC_BASE_URL),
     xaiModel: process.env.XAI_MODEL || 'grok-4.7',
+    qcModel: process.env.QC_MODEL || 'grok-4.5',
     claudeModel: process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-5',
   };
 }
@@ -53,9 +54,11 @@ async function llm(opts) {
   catch (e) { if (opts.retry === false || !/fetch failed|ETIMEDOUT|ECONNRESET|socket|aborted|timeout/i.test(String(e.message) + String(e.cause?.code || ''))) throw e;
     console.error('AI call failed, retrying once:', e.message); return llmOnce(opts); }
 }
-async function llmOnce({ system, text, images = [], timeoutMs, detail = 'high', effort }) {
+async function llmOnce({ system, text, images = [], timeoutMs, detail = 'high', effort, model }) {
+  const t0 = Date.now();
   const signal = AbortSignal.timeout(timeoutMs || +process.env.LLM_TIMEOUT_MS || 150000);
   const c = cfg();
+  const xaiModel = model || c.xaiModel;
   if (c.provider === 'claude') {
     const content = [...images.map(b64 => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: b64 } })), { type: 'text', text }];
     const r = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST',
@@ -67,10 +70,12 @@ async function llmOnce({ system, text, images = [], timeoutMs, detail = 'high', 
   const content = [...images.map(b64 => ({ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + b64, detail } })), { type: 'text', text }];
   const r = await fetch('https://api.x.ai/v1/chat/completions', { method: 'POST',
     headers: { Authorization: 'Bearer ' + process.env.XAI_API_KEY, 'content-type': 'application/json' },
-    body: JSON.stringify({ model: c.xaiModel, ...(effort ? { reasoning_effort: effort } : {}), messages: [{ role: 'system', content: system }, { role: 'user', content }] }), signal });
+    body: JSON.stringify({ model: xaiModel, ...(effort ? { reasoning_effort: effort } : {}), messages: [{ role: 'system', content: system }, { role: 'user', content }] }), signal });
   const j = await r.json();
-  if (!r.ok && effort && /reasoning/i.test(JSON.stringify(j))) return llmOnce({ system, text, images, timeoutMs, detail }); // model without effort control
+  if (!r.ok && effort && /reasoning/i.test(JSON.stringify(j))) return llmOnce({ system, text, images, timeoutMs, detail, model }); // model without effort control
   if (!r.ok) throw new Error('AI: ' + JSON.stringify(j.error || j));
+  const ms = Date.now() - t0, usd = j.usage?.cost_in_usd_ticks != null ? (j.usage.cost_in_usd_ticks / 1e10).toFixed(4) : null;
+  console.log('llm', xaiModel, ms + 'ms', usd != null ? '$' + usd : '', (images.length || 0) + 'img');
   return j.choices[0].message.content;
 }
 const parseJSON = s => JSON.parse(s.slice(s.indexOf('{'), s.lastIndexOf('}') + 1));

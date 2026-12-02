@@ -43,7 +43,7 @@ module.exports = ({ app, llm, parseJSON, run, probe, cfg, TRACKS, D, id, wrap })
     const buf = await new Promise(res => require('child_process').execFile('ffmpeg', ['-v', 'error', '-ss', a.toFixed(2), '-t', d.toFixed(2), '-i', src,
       '-vf', `fps=${N}/${d.toFixed(2)},scale=${W}:${H},format=gray`, '-frames:v', String(N), '-f', 'rawvideo', '-'], { encoding: 'buffer', maxBuffer: 8 << 20 }, (e, out) => res(e ? null : out)));
     const n = buf ? Math.floor(buf.length / (W * H)) : 0;
-    return n ? S.analyzeBars(buf, W, H, n) : null;
+    return n ? S.mergeBarCrops(S.analyzeBars(buf, W, H, n), S.analyzeSides(buf, W, H, n)) : null;
   }
   const view = async p => ({ ...p, clipsView: Object.fromEntries(await Promise.all(Object.entries(p.clips || {}).map(async ([k, c]) => [k, { ...c, url: await st.presignGet(c.key) }]))),
     previewUrl: p.render ? await st.presignGet(p.render.key) : null, storage: st.R2 ? 'r2' : 'local' });
@@ -131,8 +131,8 @@ module.exports = ({ app, llm, parseJSON, run, probe, cfg, TRACKS, D, id, wrap })
       items.push({ shot, clip, stamps, frameNums: nums });
     }
     if (!items.length) throw new Error('Upload at least one clip first');
-    p.qc = live() ? S.cleanQC(parseJSON(await llm({ system: 'You are a strict video QC assistant. Reply with JSON only.', images, text: S.qcPrompt(items) })), items, metricsBy) : S.mockQC(items, metricsBy);
-    p.qc.mode = live() ? 'live' : 'demo'; p.gaps = S.gapReport(p.plan.shots, p.clips, p.qc, p.inputs.style);
+    p.qc = live() ? S.cleanQC(parseJSON(await llm({ system: 'You are a strict video QC assistant. Reply with JSON only.', images, text: S.qcPrompt(items), model: cfg().qcModel })), items, metricsBy) : S.mockQC(items, metricsBy);
+    p.qc.mode = live() ? 'live' : 'demo'; p.qc.model = live() ? cfg().qcModel : 'demo'; p.gaps = S.gapReport(p.plan.shots, p.clips, p.qc, p.inputs.style);
     if (!p.qc.has_haircut) p.gaps.ready = false, p.gaps.note = 'No finished haircut detected in the reveal — reshoot the reveal.';
     p.status = p.gaps.ready ? 'ready_to_edit' : 'needs_reshoot';
     await save(p);
